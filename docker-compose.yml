@@ -1,0 +1,80 @@
+# Local trial stack: platform, PostgreSQL and a local LLM (Ollama).
+# First run: ./scripts/setup-env.sh, then: docker compose up -d --build
+name: git-governance
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: governance
+      POSTGRES_USER: governance
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run ./scripts/setup-env.sh first}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "governance"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Downloads the model once into the ollama-data volume, then exits.
+  ollama-pull:
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    # Skips the download when the model is already there, so later starts work offline.
+    entrypoint: ["sh", "-c", "ollama show \"$$0\" >/dev/null 2>&1 || ollama pull \"$$0\""]
+    command: ["${LLM_MODEL:-qwen2.5-coder:7b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/governance
+      DB_USER: governance
+      DB_PASSWORD: ${DB_PASSWORD}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+      LLM_MODE: INTERNAL
+      LLM_INTERNAL_BASE_URL: http://ollama:11434/v1
+      LLM_INTERNAL_API_KEY: ollama
+      LLM_INTERNAL_MODEL: ${LLM_MODEL:-qwen2.5-coder:7b}
+      GOVERNANCE_SECURITY_CLIENTS_0_NAME: admin
+      GOVERNANCE_SECURITY_CLIENTS_0_TOKENSHA256: ${ADMIN_TOKEN_SHA256:?run ./scripts/setup-env.sh first}
+      GOVERNANCE_SECURITY_CLIENTS_0_ROLES_0: POLICY_ADMIN
+      GOVERNANCE_SECURITY_CLIENTS_1_NAME: ci
+      GOVERNANCE_SECURITY_CLIENTS_1_TOKENSHA256: ${TOKEN_SHA256:?run ./scripts/setup-env.sh first}
+      GOVERNANCE_SECURITY_CLIENTS_1_ROLES_0: EVALUATOR
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  ollama-data:

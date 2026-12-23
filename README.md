@@ -3,7 +3,7 @@
 Checks pull requests against a versioned policy across eight criteria and records an explainable,
 auditable decision. Deterministic rules decide whether a pull request may merge. AI is advisory only.
 
-**Status: early build. It does not yet connect to GitHub, Jira or an LLM during an evaluation.**
+**Status: early build. It can read a GitHub pull request and look up its ticket on request. It does not yet call an LLM during an evaluation or post results back to GitHub.**
 
 | Area | State |
 |---|---|
@@ -16,11 +16,33 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | Reading a pull request from GitHub on request | Done, tested against a local fake server, not yet against a real pull request |
 | Worker, check-run publishing | Not started |
 | AI prompts and structured output parsing | Not started |
-| CI workflows, rulesets, Dockerfile, Kubernetes, metrics, dashboards | Not started |
+| Dockerfile and Docker Compose for a local trial | Done |
+| CI workflows, rulesets, Kubernetes, metrics, dashboards | Not started |
 
 ## Stack
 
 Java 21, Spring Boot 4.2.1, Spring AI 2.1.1, PostgreSQL 16, Maven.
+
+## Run with Docker Compose
+
+Starts the platform, PostgreSQL 16 and Ollama. Needs Docker with Compose, plus `bash` and `openssl` for setup.
+
+```bash
+./scripts/setup-env.sh          # writes .env with random passwords and tokens
+# add GITHUB_TOKEN to .env
+docker compose up -d --build    # the first start downloads the images and the model
+docker compose ps               # wait until app is "healthy"
+
+set -a; . ./.env; set +a        # loads TOKEN and ADMIN_TOKEN into your shell
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d @examples/pr-snapshot.json http://localhost:8080/api/v1/evaluations
+```
+
+- NVIDIA GPU: `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build` (needs the NVIDIA Container Toolkit; not tested).
+- Another model: change `LLM_MODEL` in `.env`.
+- Stop with `docker compose down`. Adding `-v` also deletes the database and the downloaded model.
+- The API listens on `127.0.0.1` only. This stack is for trials, not production.
+- Evaluations do not call the model yet.
 
 ## Build and test
 

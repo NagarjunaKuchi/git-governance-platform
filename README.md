@@ -1,0 +1,97 @@
+# AI-Powered Git Governance and PR Compliance Platform
+
+Checks pull requests against a versioned policy across eight criteria and records an explainable,
+auditable decision. Deterministic rules decide whether a pull request may merge. AI is advisory only.
+
+**Status: early build. It does not yet connect to GitHub, Jira or an LLM during an evaluation.**
+
+| Area | State |
+|---|---|
+| Policy model, rules for eight criteria, scoring and gates | Done, unit tested |
+| PostgreSQL schema, job queue, append-only audit history | Done, tested on PostgreSQL 16 |
+| REST API (evaluate, policies, overrides) with role-based tokens | Done, tested |
+| GitHub webhook receiver (signature, dedupe, coalescing) | Done, tested. Jobs are queued; no worker consumes them yet |
+| LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
+| GitHub and Jira clients, worker, check-run publishing | Not started |
+| AI prompts and structured output parsing | Not started |
+| CI workflows, rulesets, Dockerfile, Kubernetes, metrics, dashboards | Not started |
+
+## Stack
+
+Java 21, Spring Boot 4.2.1, Spring AI 2.1.1, PostgreSQL 16, Maven.
+
+## Build and test
+
+```bash
+mvn test                       # unit tests, no services needed
+
+# integration tests need an EMPTY PostgreSQL database
+IT_DB_URL=jdbc:postgresql://localhost:5432/governance_it IT_DB_USER=governance IT_DB_PASSWORD=... mvn verify
+```
+
+## Run
+
+```bash
+export DB_URL=jdbc:postgresql://localhost:5432/governance DB_USER=governance DB_PASSWORD=...
+
+TOKEN=$(openssl rand -hex 32)   # keep this; only its hash is configured
+export GOVERNANCE_SECURITY_CLIENTS_0_NAME=ci
+export GOVERNANCE_SECURITY_CLIENTS_0_TOKENSHA256=$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)
+export GOVERNANCE_SECURITY_CLIENTS_0_ROLES_0=EVALUATOR
+
+mvn package && java -jar target/governance-0.1.0.jar
+```
+
+Roles: `EVALUATOR` (submit snapshots), `POLICY_ADMIN` (create policy versions), `OVERRIDER` (override a result).
+An `OVERRIDER` client **must be named after the person's GitHub login**, because that name is compared
+with the pull request author to stop self-approval.
+
+Terminate TLS in front of the service; it does not do so itself.
+
+## API
+
+| Method and path | Role | Purpose |
+|---|---|---|
+| `POST /api/v1/evaluations` | EVALUATOR | Evaluate a pull request snapshot and record it |
+| `GET /api/v1/evaluations/{id}` | any client | Result, findings and override |
+| `POST /api/v1/evaluations/{id}/override` | OVERRIDER | Body `{"justification":"..."}`, at least 20 characters |
+| `POST /api/v1/policies/{owner}[/{repo}]` | POLICY_ADMIN | Body `{"yaml":"..."}`, creates a new version |
+| `GET /api/v1/policies/{owner}[/{repo}]` | any client | Version history |
+| `POST /webhooks/github` | HMAC signature | GitHub events |
+
+Try the sample request. The result is `PENDING` with score 100, because nobody has approved it yet:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d @examples/pr-snapshot.json http://localhost:8080/api/v1/evaluations
+```
+
+`POST /api/v1/evaluations` trusts whatever the caller sends. It exists for trying out policies;
+a result produced this way is not proof about a real pull request.
+
+## How a decision is made
+
+1. Any failed mandatory gate gives `FAIL`, whatever the score.
+2. Otherwise, any unfinished gate (missing approval, check still running, ticket system down) gives `PENDING`.
+3. Otherwise the score decides: below 75 `FAIL`, 75 to 89 `CONDITIONAL`, 90 or more `PASS`.
+4. `CONDITIONAL` allows merging only for branch types whose policy permits it (hotfix by default).
+5. Skipped and neutral CI checks count as failures.
+6. AI findings never gate. They cost points only when confident enough and backed by verified evidence.
+7. Some checks can never be overridden (by default the secret scan and the review approval).
+
+Policy lookup order: repository, then owner, then [`default-policy.yaml`](src/main/resources/default-policy.yaml).
+A stored policy replaces the whole document; there is no field-by-field merge.
+
+## LLM switch
+
+`LLM_MODE` is `EXTERNAL`, `INTERNAL` or `DISABLED` (default). A repository policy can only make it stricter.
+The service never falls back from the internal endpoint to the external one.
+Set `LLM_{EXTERNAL,INTERNAL}_BASE_URL`, `_API_KEY` and `_MODEL` for the endpoints you use.
+Secret redaction is pattern based and will not catch every secret. Use `INTERNAL` or `DISABLED`
+for code that must not leave your network.
+
+## Limits on GitHub
+
+On the GitHub Free plan, branch protection and rulesets can be enforced on public repositories only.
+Where enforcement is unavailable the platform reports its result as `ADVISORY`.
+Check GitHub's current plan documentation, as this may change.

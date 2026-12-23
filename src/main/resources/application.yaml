@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: git-governance
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/governance}
+    username: ${DB_USER:governance}
+    password: ${DB_PASSWORD:}
+  threads:
+    virtual:
+      enabled: true
+
+governance:
+  github:
+    webhook-secret: ${GITHUB_WEBHOOK_SECRET:}   # empty = every webhook is rejected
+    app-slug: ${GITHUB_APP_SLUG:git-governance}
+  llm:
+    mode: ${LLM_MODE:DISABLED}                  # EXTERNAL | INTERNAL | DISABLED
+    timeout: 60s
+    max-retries: 1
+    external:
+      base-url: ${LLM_EXTERNAL_BASE_URL:}
+      api-key: ${LLM_EXTERNAL_API_KEY:}
+      model: ${LLM_EXTERNAL_MODEL:}
+    internal:
+      base-url: ${LLM_INTERNAL_BASE_URL:}
+      api-key: ${LLM_INTERNAL_API_KEY:}         # any non-empty value if the server ignores it
+      model: ${LLM_INTERNAL_MODEL:}
+  security:
+    clients: []                                 # see README
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true

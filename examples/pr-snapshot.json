@@ -1,0 +1,89 @@
+{
+  "repository": "NagarjunaKuchi/demo-service",
+  "number": 1,
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseBranch": "main",
+  "headBranch": "feature/PROJ-123-user-login",
+  "branchCreatedAt": "2030-01-01T00:00:00Z",
+  "title": "feat(PROJ-123): add user login",
+  "body": "## What has changed?\nAdds login.\n## Why\nUsers must sign in.\n## Implementation approach\nOIDC filter.\n## How to test\nRun mvn verify.\n## Acceptance criteria\n- [x] A user can sign in\n## AI assistance\n- [x] No AI used\n- [ ] AI assisted\n",
+  "author": "developer1",
+  "commits": [
+    {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "message": "feat(PROJ-123): add user login",
+      "parentCount": 1
+    }
+  ],
+  "files": [
+    {
+      "path": "src/main/java/Login.java",
+      "additions": 40,
+      "deletions": 2
+    },
+    {
+      "path": "src/test/java/LoginTest.java",
+      "additions": 30,
+      "deletions": 0
+    }
+  ],
+  "reviews": [],
+  "threads": [],
+  "checks": [
+    {
+      "name": "build",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "unit-tests",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "integration-tests",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "lint",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "static-analysis",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "dependency-scan",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    },
+    {
+      "name": "secret-scan",
+      "appSlug": "github-actions",
+      "status": "completed",
+      "conclusion": "success"
+    }
+  ],
+  "ticket": {
+    "key": "PROJ-123",
+    "lookup": "FOUND",
+    "status": "In Progress"
+  },
+  "protection": {
+    "available": true,
+    "requiresPullRequest": true,
+    "requiresStatusCheck": true,
+    "squashOnly": true
+  },
+  "strategyDocumentPresent": true,
+  "readyForReviewAt": null
+}

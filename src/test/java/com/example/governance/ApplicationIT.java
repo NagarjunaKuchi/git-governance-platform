@@ -1,0 +1,236 @@
+package com.example.governance;
+
+import static com.example.governance.Fixtures.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.example.governance.ai.LlmMode;
+import com.example.governance.ai.LlmProperties;
+import com.example.governance.ai.LlmRouter;
+import com.example.governance.persistence.JobQueue;
+import com.example.governance.policy.PolicyParser;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Runs against a real, empty PostgreSQL given by IT_DB_URL, IT_DB_USER and IT_DB_PASSWORD. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ApplicationIT {
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", () -> System.getenv("IT_DB_URL"));
+        registry.add("spring.datasource.username", () -> System.getenv("IT_DB_USER"));
+        registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("IT_DB_PASSWORD", ""));
+        registry.add("governance.github.webhook-secret", () -> "test-webhook-secret");
+        String[][] clients = {{"ci", "ci-token", "EVALUATOR"}, {"admin", "admin-token", "POLICY_ADMIN"},
+                {"lead", "lead-token", "OVERRIDER"}, {"dev", "dev-token", "OVERRIDER"}};
+        for (int i = 0; i < clients.length; i++) {
+            String[] c = clients[i];
+            String prefix = "governance.security.clients[" + i + "].";
+            registry.add(prefix + "name", () -> c[0]);
+            registry.add(prefix + "token-sha256", () -> PolicyParser.sha256(c[1]));
+            registry.add(prefix + "roles", () -> c[2]);
+        }
+    }
+
+    @LocalServerPort int port;
+    @Autowired JsonMapper json;
+    @Autowired JdbcClient jdbc;
+    @Autowired JobQueue queue;
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @BeforeEach
+    void emptyQueue() {
+        jdbc.sql("delete from evaluation_job").update();
+    }
+
+    private HttpResponse<String> send(String method, String path, String token, Object body) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        if (token != null) request.header("Authorization", "Bearer " + token);
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode evaluate(Pr pr) throws Exception {
+        var response = send("POST", "/api/v1/evaluations", "ci-token", pr.build());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        return json.readTree(response.body());
+    }
+
+    private static Pr uniqueRepo() {
+        var pr = new Pr();
+        pr.repository = "acme/r" + UUID.randomUUID().toString().substring(0, 8);
+        return pr;
+    }
+
+    @Test
+    void apiRequiresTheRightRole() throws Exception {
+        assertThat(send("GET", "/api/v1/evaluations/1", null, null).statusCode()).isEqualTo(401);
+        assertThat(send("GET", "/api/v1/evaluations/1", "wrong", null).statusCode()).isEqualTo(401);
+        assertThat(send("POST", "/api/v1/policies/acme", "ci-token", java.util.Map.of("yaml", "x")).statusCode()).isEqualTo(403);
+        assertThat(send("GET", "/actuator/health", null, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void evaluationIsStoredAndOverrideRulesAreEnforced() throws Exception {
+        var pr = uniqueRepo();
+        pr.title = "Login";   // failed, overridable gate
+        long id = evaluate(pr).get("evaluationId").asLong();
+        assertThat(json.readTree(send("GET", "/api/v1/evaluations/" + id, "ci-token", null).body())
+                .get("effectiveCheckSucceeds").asBoolean()).isFalse();
+
+        String path = "/api/v1/evaluations/" + id + "/override";
+        var reason = java.util.Map.of("justification", "Urgent production fix, title corrected at merge");
+        assertThat(send("POST", path, "dev-token", reason).statusCode()).as("author").isEqualTo(409);
+        assertThat(send("POST", path, "lead-token", java.util.Map.of("justification", "ok")).statusCode()).isEqualTo(409);
+        assertThat(send("POST", path, "lead-token", reason).statusCode()).isEqualTo(201);
+        assertThat(send("POST", path, "lead-token", reason).statusCode()).as("twice").isEqualTo(409);
+        assertThat(json.readTree(send("GET", "/api/v1/evaluations/" + id, "ci-token", null).body())
+                .get("effectiveCheckSucceeds").asBoolean()).isTrue();
+    }
+
+    @Test
+    void missingApprovalCannotBeOverridden() throws Exception {
+        var pr = uniqueRepo();
+        pr.reviews = List.of();
+        long id = evaluate(pr).get("evaluationId").asLong();
+        var response = send("POST", "/api/v1/evaluations/" + id + "/override", "lead-token",
+                java.util.Map.of("justification", "Nobody is available to review today"));
+        assertThat(response.statusCode()).isEqualTo(409);
+        assertThat(response.body()).contains("review.approval");
+    }
+
+    @Test
+    void policiesAreVersionedAndApplied() throws Exception {
+        var pr = uniqueRepo();
+        String yaml = PolicyParser.defaultYaml().replace("maxLines: 400", "maxLines: 10");
+        for (int version = 1; version <= 2; version++) {
+            var response = send("POST", "/api/v1/policies/" + pr.repository, "admin-token", java.util.Map.of("yaml", yaml));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+            assertThat(json.readTree(response.body()).get("version").asInt()).isEqualTo(version);
+        }
+        var result = evaluate(pr);
+        assertThat(result.get("policySource").asString()).endsWith(" v2");
+        assertThat(result.get("evaluation").get("score").asDouble()).isEqualTo(90);
+        assertThat(send("POST", "/api/v1/policies/acme", "admin-token", java.util.Map.of("yaml", "bad: 1")).statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void historyCannotBeRewritten() throws Exception {
+        evaluate(uniqueRepo());
+        for (String sql : List.of("update evaluation set score = 100", "delete from audit_event", "truncate override_record")) {
+            assertThatThrownBy(() -> jdbc.sql(sql).update()).hasMessageContaining("append-only");
+        }
+    }
+
+    private int webhook(String body, String delivery, String secret) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = "sha256=" + HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/webhooks/github"))
+                .header("X-Hub-Signature-256", signature).header("X-GitHub-Event", "pull_request")
+                .header("X-GitHub-Delivery", delivery)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+    }
+
+    @Test
+    void webhooksAreVerifiedDeduplicatedAndCoalesced() throws Exception {
+        String body = "{\"repository\":{\"full_name\":\"acme/shop\"},\"pull_request\":{\"number\":9,\"head\":{\"sha\":\"" + SHA + "\"}}}";
+        String delivery = UUID.randomUUID().toString();
+        assertThat(webhook(body, delivery, "wrong")).isEqualTo(401);
+        assertThat(webhook(body, delivery, "test-webhook-secret")).isEqualTo(202);
+        assertThat(webhook(body, delivery, "test-webhook-secret")).isEqualTo(200);
+        assertThat(webhook(body, UUID.randomUUID().toString(), "test-webhook-secret")).isEqualTo(202);
+        assertThat(jdbc.sql("select count(*) from evaluation_job").query(Integer.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void queueRunsOneJobPerPullRequestAndRetries() {
+        queue.accept(UUID.randomUUID().toString(), "pull_request", "acme/q", 1, SHA);
+        var first = queue.claim().orElseThrow();
+        queue.accept(UUID.randomUUID().toString(), "pull_request", "acme/q", 1, SHA);
+        assertThat(queue.claim()).as("same PR is already running").isEmpty();
+        queue.fail(first.id(), "boom");
+        assertThat(status(first.id())).as("a newer job waits").isEqualTo("SUPERSEDED");
+        var second = queue.claim().orElseThrow();
+        queue.fail(second.id(), "boom");
+        assertThat(status(second.id())).isEqualTo("QUEUED");
+        assertThat(queue.claim()).as("backoff").isEmpty();
+        jdbc.sql("update evaluation_job set run_after = now() where id = ?").param(second.id()).update();
+        var retried = queue.claim().orElseThrow();
+        assertThat(retried.attempts()).isEqualTo(2);
+        jdbc.sql("update evaluation_job set locked_at = now() - interval '1 hour' where id = ?").param(retried.id()).update();
+        assertThat(queue.reclaimStale(Duration.ofMinutes(10))).isEqualTo(1);
+    }
+
+    private String status(long id) {
+        return jdbc.sql("select status from evaluation_job where id = ?").param(id).query(String.class).single();
+    }
+
+    private static HttpServer fakeLlm(String name, List<String> received) throws IOException {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            received.add(name + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] reply = ("{\"id\":\"1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,"
+                    + "\"message\":{\"role\":\"assistant\",\"content\":\"from " + name + "\"},\"finish_reason\":\"stop\"}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, reply.length);
+            exchange.getResponseBody().write(reply);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void llmSwitchSendsRedactedContentToTheSelectedEndpointOnly() throws Exception {
+        var received = new ArrayList<String>();
+        var external = fakeLlm("external", received);
+        var internal = fakeLlm("internal", received);
+        try {
+            var router = new LlmRouter(new LlmProperties(LlmMode.EXTERNAL, endpoint(external), endpoint(internal),
+                    Duration.ofSeconds(5), 0));
+            assertThat(router.complete(LlmMode.EXTERNAL, "s", "password=hunter2")).contains("from external");
+            assertThat(router.complete(LlmMode.INTERNAL, "s", "u")).contains("from internal");
+            assertThat(router.complete(LlmMode.DISABLED, "s", "u")).isEmpty();
+            assertThat(received).hasSize(2);
+            assertThat(received.get(0)).doesNotContain("hunter2");
+
+            internal.stop(0);
+            assertThatThrownBy(() -> router.complete(LlmMode.INTERNAL, "s", "u")).isInstanceOf(RuntimeException.class);
+            assertThat(received).as("no fallback to external").hasSize(2);
+        } finally {
+            external.stop(0);
+            internal.stop(0);
+        }
+    }
+
+    private static LlmProperties.Endpoint endpoint(HttpServer server) {
+        return new LlmProperties.Endpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "k", "m");
+    }
+}

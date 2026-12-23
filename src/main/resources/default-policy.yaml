@@ -1,0 +1,36 @@
+weights:
+  BRANCHING: 10
+  TRACEABILITY: 15
+  PR_DESCRIPTION: 15
+  PR_SIZE: 10
+  COMMIT_HYGIENE: 10
+  REVIEW: 15
+  CI: 15
+  AI_GOVERNANCE: 10
+passScore: 90
+conditionalScore: 75
+aiMinConfidence: 0.80
+requireHumanWhenAiUnavailable: false
+# group 1 = branch type, group 2 = ticket key
+branchPattern: '^(feature|bugfix|hotfix)/([A-Z][A-Z0-9]+-[0-9]+)-[a-z0-9]+(?:-[a-z0-9]+)*$'
+branchTypes:
+  feature: { maxAgeDays: 5, allowConditional: false }
+  bugfix:  { maxAgeDays: 3, allowConditional: false }
+  hotfix:  { maxAgeDays: 1, allowConditional: true }
+allowedTicketStatuses: [In Progress, In Review]
+maxFiles: 10
+maxLines: 400
+sizeExclusions:
+  - '**/package-lock.json'
+  - '**/yarn.lock'
+  - '**/pnpm-lock.yaml'
+  - '**/generated/**'
+  - '**/db/migration/**'
+requiredSections: [What, Why, Implementation, How to test, Acceptance criteria]
+minApprovals: 1
+mandatoryChecks: [build, unit-tests, integration-tests, lint, static-analysis, dependency-scan, secret-scan]
+secretScanCheck: secret-scan
+ciAppSlug: github-actions
+nonOverridableRules: [ci.secret-scan, review.approval]
+# EXTERNAL, INTERNAL or DISABLED. A policy can only tighten the service-wide setting.
+llmMode: EXTERNAL

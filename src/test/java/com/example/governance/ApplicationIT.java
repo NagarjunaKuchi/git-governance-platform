@@ -50,6 +50,7 @@ class ApplicationIT {
         registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("IT_DB_PASSWORD", ""));
         registry.add("governance.github.webhook-secret", () -> "test-webhook-secret");
         registry.add("governance.github.api-url", () -> fakeTicketsUrl);
+        registry.add("governance.github.token", () -> "gh-test");
         registry.add("governance.jira.base-url", () -> fakeTicketsUrl);
         registry.add("governance.jira.email", () -> "bot@example.com");
         registry.add("governance.jira.api-token", () -> "t");
@@ -64,6 +65,8 @@ class ApplicationIT {
         }
     }
 
+    /** Routes for the pull request reader; tests change them. */
+    static final java.util.Map<String, String> fakeGitHub = new java.util.concurrent.ConcurrentHashMap<>();
     static final HttpServer fakeTickets;
     static final String fakeTicketsUrl;
 
@@ -82,7 +85,8 @@ class ApplicationIT {
             throw new java.io.UncheckedIOException(e);
         }
         fakeTickets.createContext("/", exchange -> {
-            String body = routes.get(exchange.getRequestURI().getPath());
+            String path = exchange.getRequestURI().getPath();
+            String body = fakeGitHub.containsKey(path) ? fakeGitHub.get(path) : routes.get(path);
             byte[] bytes = (body == null ? "{}" : body).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(body == null ? 404 : 200, bytes.length);
             exchange.getResponseBody().write(bytes);
@@ -259,6 +263,56 @@ class ApplicationIT {
         assertThat(send("POST", "/api/v1/policies/acme/shop", "admin-token", java.util.Map.of("yaml", github)).statusCode())
                 .isEqualTo(201);
         assertThat(evaluate(pr).get("evaluation").get("decision").asString()).isEqualTo("PASS");
+    }
+
+    private static void fakePullRequest() {
+        String repo = "/repos/acme/web";
+        String checks = java.util.stream.Stream.of("build", "unit-tests", "integration-tests", "lint", "static-analysis",
+                        "dependency-scan", "secret-scan")
+                .map(n -> "{\"name\":\"" + n + "\",\"app\":{\"slug\":\"github-actions\"},\"status\":\"completed\",\"conclusion\":\"success\"}")
+                .collect(java.util.stream.Collectors.joining(","));
+        var json = JsonMapper.builder().build();
+        fakeGitHub.put(repo, "{\"private\":false,\"allow_squash_merge\":true,\"allow_merge_commit\":false,\"allow_rebase_merge\":false}");
+        fakeGitHub.put(repo + "/pulls/5", "{\"head\":{\"sha\":\"" + SHA + "\",\"ref\":\"feature/PROJ-1-login\"},"
+                + "\"base\":{\"ref\":\"main\",\"repo\":{\"full_name\":\"acme/web\"}},\"title\":\"feat(PROJ-1): add login support\","
+                + "\"body\":" + json.writeValueAsString(Fixtures.BODY) + ",\"user\":{\"login\":\"dev\"},\"draft\":false,"
+                + "\"created_at\":\"2026-12-23T08:00:00Z\",\"commits\":1,\"changed_files\":1}");
+        fakeGitHub.put(repo + "/pulls/5/commits", "[{\"sha\":\"" + SHA + "\",\"parents\":[{}],\"commit\":{\"message\":"
+                + "\"feat(PROJ-1): add login support\",\"committer\":{\"date\":\"" + java.time.Instant.now() + "\"}}}]");
+        fakeGitHub.put(repo + "/pulls/5/files", "[{\"filename\":\"src/ATest.java\",\"additions\":10,\"deletions\":0}]");
+        fakeGitHub.put(repo + "/pulls/5/reviews", "[{\"user\":{\"login\":\"lead\",\"type\":\"User\"},\"state\":\"APPROVED\","
+                + "\"commit_id\":\"" + SHA + "\",\"submitted_at\":\"2026-12-23T09:00:00Z\"}]");
+        fakeGitHub.put(repo + "/commits/" + SHA + "/check-runs", "{\"check_runs\":[" + checks + "]}");
+        fakeGitHub.put(repo + "/rules/branches/main", "[{\"type\":\"pull_request\"},{\"type\":\"required_status_checks\"}]");
+        fakeGitHub.put("/graphql", threads(true));
+    }
+
+    private static String threads(boolean resolved) {
+        return "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false},"
+                + "\"nodes\":[{\"id\":\"T1\",\"isResolved\":" + resolved
+                + ",\"comments\":{\"nodes\":[{\"author\":{\"login\":\"lead\"},\"body\":\"Data loss here\"}]}}]}}}}}";
+    }
+
+    @Test
+    void readsARealShapedPullRequestAndRefusesPartialData() throws Exception {
+        fakePullRequest();
+        String path = "/api/v1/evaluations/github/acme/web/5";
+        assertThat(send("POST", path, "admin-token", null).statusCode()).isEqualTo(403);
+
+        var response = send("POST", path, "ci-token", null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        var evaluation = json.readTree(response.body()).get("evaluation");
+        assertThat(evaluation.get("decision").asString()).as(response.body()).isEqualTo("PASS");
+
+        fakeGitHub.put("/graphql", threads(false));
+        assertThat(send("POST", path, "ci-token", null).body()).contains("review.threads").contains("\"decision\":\"FAIL\"");
+
+        // Any part that cannot be read stops the evaluation; nothing is recorded as clean.
+        fakeGitHub.put("/graphql", "{\"errors\":[{}]}");
+        assertThat(send("POST", path, "ci-token", null).statusCode()).isEqualTo(502);
+        fakeGitHub.put("/graphql", threads(true));
+        fakeGitHub.remove("/repos/acme/web/pulls/5/reviews");
+        assertThat(send("POST", path, "ci-token", null).statusCode()).isEqualTo(502);
     }
 
     private static HttpServer fakeLlm(String name, List<String> received) throws IOException {

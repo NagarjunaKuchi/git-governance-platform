@@ -38,7 +38,7 @@ public class SecurityConfig {
                         .requestMatchers("/webhooks/github", "/actuator/health/**", "/error").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/policies/**").hasRole("POLICY_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/evaluations/*/override").hasRole("OVERRIDER")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/evaluations").hasRole("EVALUATOR")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/evaluations", "/api/v1/evaluations/github/**").hasRole("EVALUATOR")
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(new TokenFilter(properties), UsernamePasswordAuthenticationFilter.class)

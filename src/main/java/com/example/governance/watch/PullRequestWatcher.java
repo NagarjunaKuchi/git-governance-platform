@@ -46,7 +46,7 @@ public class PullRequestWatcher {
     record Outcome(State state, String description, String title, String report) {}
 
     /** The two gates: the automatic checks, then the human review. */
-    record Gates(Outcome preReview, Outcome review) {}
+    record Gates(Outcome preReview, Outcome review, boolean reviewStarted) {}
 
     /** evaluationId is null when the last read failed, so that the next poll tries again. */
     private record Seen(String fingerprint, Instant readAt, Long evaluationId, Gates gates,
@@ -103,13 +103,17 @@ public class PullRequestWatcher {
             if (gates.preReview().state() == State.success && gates.review().state() == State.pending)
                 reviewers.request(repository, pr);
             bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>())
-                    .add(new Gates(withAiReview(parts, pr, gates.preReview()), gates.review()));
+                    .add(new Gates(withAiReview(parts, pr, gates.preReview()), gates.review(), gates.reviewStarted()));
         }
 
         bySha.forEach((sha, gates) -> {
             var numbers = open.stream().filter(p -> p.headSha().equals(sha)).map(p -> "#" + p.number()).toList();
             publish(repository, parts, sha, numbers, "pre-review", worst(gates.stream().map(Gates::preReview)));
-            publish(repository, parts, sha, numbers, "review", worst(gates.stream().map(Gates::review)));
+            // The second check does not exist until there is something for it to judge. A required check that has
+            // not been reported still blocks the merge. A shared commit needs it at once, so that one pull request's
+            // success cannot serve another.
+            if (gates.size() > 1 || gates.getFirst().reviewStarted())
+                publish(repository, parts, sha, numbers, "review", worst(gates.stream().map(Gates::review)));
         });
 
         var numbers = open.stream().map(p -> repository + "#" + p.number()).toList();
@@ -180,7 +184,8 @@ public class PullRequestWatcher {
             String message = "Could not evaluate; see the platform log";
             var outcome = new Outcome(State.pending, message, "Could not evaluate",
                     "The platform could not evaluate #" + pr.number() + ". See the platform log. It will try again.");
-            var gates = new Gates(outcome, outcome);
+            // Published for both, so that an earlier success cannot stand.
+            var gates = new Gates(outcome, outcome, true);
             seen.put(key, new Seen(fingerprint, now, null, gates, null, null));
             return gates;
         }
@@ -189,7 +194,7 @@ public class PullRequestWatcher {
     private static Gates overridden(int number, GovernanceService.Recorded recorded, OverrideRecord override) {
         String text = shorten("Overridden by " + override.approver());
         var outcome = new Outcome(State.success, text, text, CheckReport.of(number, recorded, override));
-        return new Gates(outcome, outcome);
+        return new Gates(outcome, outcome, true);
     }
 
     /**
@@ -217,8 +222,16 @@ public class PullRequestWatcher {
             case failure -> "Review not passed";
             case pending -> preState == State.success ? "Waiting for review" : "Waiting for pre-review checks";
         };
+        // Starts once pre-review has passed and someone else has reviewed this commit. If the check is already on the
+        // commit it is kept up to date, so that an old success cannot outlive what justified it. Commit statuses
+        // cannot be looked up this way, so without the GitHub App it is always published.
+        boolean reviewed = snapshot.reviews().stream().anyMatch(r -> !r.bot()
+                && !r.author().equalsIgnoreCase(snapshot.author()) && snapshot.headSha().equals(r.commitSha()));
+        String reviewCheck = properties.statusContext() + "-review";
+        boolean started = !checks.enabled() || (preState == State.success && reviewed)
+                || snapshot.checks().stream().anyMatch(c -> c.name().equals(reviewCheck));
         return new Gates(preReview, outcome(reviewState, reviewTitle, blocking(review), recorded, reviewTitle,
-                CheckReport.review(number, recorded, preState == State.success)));
+                CheckReport.review(number, recorded, preState == State.success)), started);
     }
 
     private static List<String> blocking(List<Finding> findings) {

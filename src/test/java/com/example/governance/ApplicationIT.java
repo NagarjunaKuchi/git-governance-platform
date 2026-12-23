@@ -51,6 +51,9 @@ class ApplicationIT {
         registry.add("governance.github.webhook-secret", () -> "test-webhook-secret");
         registry.add("governance.github.api-url", () -> fakeTicketsUrl);
         registry.add("governance.github.token", () -> "gh-test");
+        // Tests call poll() themselves.
+        registry.add("governance.watch.repositories", () -> "acme/web");
+        registry.add("governance.watch.initial-delay", () -> "1h");
         registry.add("governance.jira.base-url", () -> fakeTicketsUrl);
         registry.add("governance.jira.email", () -> "bot@example.com");
         registry.add("governance.jira.api-token", () -> "t");
@@ -67,6 +70,7 @@ class ApplicationIT {
 
     /** Routes for the pull request reader; tests change them. */
     static final java.util.Map<String, String> fakeGitHub = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.List<String> statuses = new java.util.concurrent.CopyOnWriteArrayList<>();
     static final HttpServer fakeTickets;
     static final String fakeTicketsUrl;
 
@@ -86,6 +90,12 @@ class ApplicationIT {
         }
         fakeTickets.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
+            if (exchange.getRequestMethod().equals("POST") && path.contains("/statuses/")) {
+                statuses.add(path + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                exchange.sendResponseHeaders(201, -1);
+                exchange.close();
+                return;
+            }
             String body = fakeGitHub.containsKey(path) ? fakeGitHub.get(path) : routes.get(path);
             byte[] bytes = (body == null ? "{}" : body).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(body == null ? 404 : 200, bytes.length);
@@ -96,6 +106,7 @@ class ApplicationIT {
         fakeTicketsUrl = "http://127.0.0.1:" + fakeTickets.getAddress().getPort();
     }
 
+    @Autowired com.example.governance.watch.PullRequestWatcher watcher;
     @Autowired JiraTicketClient jira;
     @Autowired GitHubIssueClient githubIssues;
     @LocalServerPort int port;
@@ -313,6 +324,54 @@ class ApplicationIT {
         fakeGitHub.put("/graphql", threads(true));
         fakeGitHub.remove("/repos/acme/web/pulls/5/reviews");
         assertThat(send("POST", path, "ci-token", null).statusCode()).isEqualTo(502);
+    }
+
+    private static void openPullRequest(String updatedAt) {
+        fakeGitHub.put("/repos/acme/web/pulls", "[{\"number\":5,\"head\":{\"sha\":\"" + SHA + "\"},\"base\":{\"ref\":\"main\"},"
+                + "\"updated_at\":\"" + updatedAt + "\"}]");
+    }
+
+    private int evaluationsOfWeb() {
+        return jdbc.sql("select count(*) from evaluation where repository = 'acme/web'").query(Integer.class).single();
+    }
+
+    @Test
+    void watcherPublishesStatusesOnlyWhenTheyChange() throws Exception {
+        fakePullRequest();
+        openPullRequest("t1");
+        statuses.clear();
+        watcher.poll();
+        assertThat(statuses).hasSize(1);
+        assertThat(statuses.getLast()).contains("/repos/acme/web/statuses/" + SHA).contains("\"state\":\"success\"")
+                .contains("\"context\":\"governance\"");
+
+        // Nothing changed: no new status and no new audit row, even when the pull request is read again.
+        int rows = evaluationsOfWeb();
+        watcher.poll();
+        openPullRequest("t2");
+        watcher.poll();
+        assertThat(statuses).hasSize(1);
+        assertThat(evaluationsOfWeb()).isEqualTo(rows);
+
+        fakeGitHub.put("/graphql", threads(false));
+        openPullRequest("t3");
+        watcher.poll();
+        assertThat(statuses.getLast()).contains("\"state\":\"failure\"").contains("review.threads");
+
+        // An override turns the status green on the next poll.
+        long id = jdbc.sql("select max(id) from evaluation where repository = 'acme/web'").query(Long.class).single();
+        var override = send("POST", "/api/v1/evaluations/" + id + "/override", "lead-token",
+                java.util.Map.of("justification", "Reviewed offline; the thread is a false alarm"));
+        assertThat(override.statusCode()).as(override.body()).isEqualTo(201);
+        watcher.poll();
+        assertThat(statuses.getLast()).contains("\"state\":\"success\"").contains("Overridden by");
+
+        // A change that cannot be read must not keep the earlier success.
+        fakeGitHub.remove("/repos/acme/web/pulls/5/files");
+        openPullRequest("t4");
+        watcher.poll();
+        assertThat(statuses.getLast()).contains("\"state\":\"pending\"").contains("Could not evaluate");
+        fakeGitHub.remove("/repos/acme/web/pulls");
     }
 
     private static HttpServer fakeLlm(String name, List<String> received) throws IOException {

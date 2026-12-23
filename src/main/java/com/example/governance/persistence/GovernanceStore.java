@@ -80,6 +80,11 @@ public class GovernanceStore {
         return id;
     }
 
+    public Optional<StoredEvaluation> latestEvaluation(String repository, int prNumber) {
+        return jdbc.sql("select id from evaluation where repository = ? and pr_number = ? order by id desc limit 1")
+                .params(repository, prNumber).query(Long.class).optional().flatMap(this::evaluation);
+    }
+
     public Optional<StoredEvaluation> evaluation(long id) {
         return jdbc.sql("select * from evaluation where id = ?").param(id)
                 .query((rs, n) -> new StoredEvaluation(rs.getLong("id"), rs.getString("repository"), rs.getInt("pr_number"),

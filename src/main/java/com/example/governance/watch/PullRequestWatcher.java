@@ -1,0 +1,147 @@
+package com.example.governance.watch;
+
+import com.example.governance.domain.Model.Decision;
+import com.example.governance.domain.Model.Status;
+import com.example.governance.github.GitHubPullRequestReader;
+import com.example.governance.github.GitHubPullRequestReader.OpenPullRequest;
+import com.example.governance.persistence.GovernanceStore;
+import com.example.governance.service.GovernanceService;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * Polls GitHub for open pull requests and publishes each decision as a commit status. It needs outgoing
+ * connections only, so it works where GitHub cannot reach the server. Run a single instance.
+ *
+ * A pull request is read again when it changes, while it is PENDING, and otherwise after recheckAfter,
+ * because some changes (a re-run check, a resolved conversation, a closed ticket) do not mark it as updated.
+ */
+@Component
+public class PullRequestWatcher {
+    private static final Logger log = LoggerFactory.getLogger(PullRequestWatcher.class);
+
+    /** Ordered from best to worst. */
+    enum State { success, pending, failure }
+
+    record Outcome(State state, String description) {}
+
+    /** evaluationId is null when the last read failed, so that the next poll tries again. */
+    private record Seen(String fingerprint, Instant readAt, Long evaluationId, Outcome outcome) {}
+
+    private final WatchProperties properties;
+    private final GitHubPullRequestReader github;
+    private final GovernanceService service;
+    private final GovernanceStore store;
+    private final Clock clock;
+    private final Map<String, Seen> seen = new HashMap<>();
+    private final Map<String, Outcome> published = new HashMap<>();
+
+    public PullRequestWatcher(WatchProperties properties, GitHubPullRequestReader github, GovernanceService service,
+                              GovernanceStore store, Clock clock) {
+        this.properties = properties;
+        this.github = github;
+        this.service = service;
+        this.store = store;
+        this.clock = clock;
+    }
+
+    @Scheduled(fixedDelayString = "${governance.watch.interval:60s}", initialDelayString = "${governance.watch.initial-delay:10s}")
+    public synchronized void poll() {
+        for (String repository : properties.repositories()) {
+            try {
+                poll(repository);
+            } catch (RuntimeException e) {
+                log.warn("Could not poll {}: {}", repository, e.getMessage());
+            }
+        }
+    }
+
+    private void poll(String repository) {
+        String[] parts = repository.split("/");
+        var open = github.openPullRequests(parts[0], parts[1]).stream()
+                .filter(p -> properties.baseBranches().isEmpty() || properties.baseBranches().contains(p.baseBranch()))
+                .toList();
+
+        // A status belongs to a commit, so pull requests sharing a head commit share the worst result.
+        var bySha = new LinkedHashMap<String, List<Outcome>>();
+        for (var pr : open)
+            bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>()).add(outcome(repository, parts, pr));
+
+        bySha.forEach((sha, outcomes) -> {
+            Outcome worst = outcomes.stream().max((a, b) -> a.state().compareTo(b.state())).orElseThrow();
+            String key = repository + "@" + sha;
+            if (worst.equals(published.get(key))) return;
+            try {
+                github.setStatus(parts[0], parts[1], sha, worst.state().name(), properties.statusContext(), worst.description());
+                published.put(key, worst);
+            } catch (RuntimeException e) {
+                log.warn("Could not publish the status for {}: {}", key, e.getMessage());
+            }
+        });
+
+        var numbers = open.stream().map(p -> repository + "#" + p.number()).toList();
+        seen.keySet().removeIf(k -> k.startsWith(repository + "#") && !numbers.contains(k));
+        published.keySet().removeIf(k -> k.startsWith(repository + "@")
+                && !bySha.containsKey(k.substring(k.indexOf('@') + 1)));
+    }
+
+    private Outcome outcome(String repository, String[] parts, OpenPullRequest pr) {
+        String key = repository + "#" + pr.number();
+        String fingerprint = pr.headSha() + " " + pr.baseBranch() + " " + pr.updatedAt();
+        Seen last = seen.get(key);
+        Instant now = clock.instant();
+        if (last != null && last.evaluationId() != null && last.fingerprint().equals(fingerprint)) {
+            // An override is recorded here, not on GitHub, so it is looked up on every poll.
+            var override = store.overrideFor(last.evaluationId()).orElse(null);
+            if (override != null) return new Outcome(State.success, shorten("Overridden by " + override.approver()));
+            if (last.outcome().state() != State.pending && now.isBefore(last.readAt().plus(properties.recheckAfter())))
+                return last.outcome();
+        }
+        try {
+            var recorded = service.evaluateIfChanged(github.read(parts[0], parts[1], pr.number()), "watcher");
+            var override = store.overrideFor(recorded.evaluationId()).orElse(null);
+            Outcome outcome = override != null
+                    ? new Outcome(State.success, shorten("Overridden by " + override.approver()))
+                    : describe(recorded);
+            seen.put(key, new Seen(fingerprint, now, recorded.evaluationId(), describe(recorded)));
+            return outcome;
+        } catch (RuntimeException e) {
+            log.warn("Could not evaluate {}: {}", key, e.getMessage());
+            // Never leave an earlier success standing for a pull request that could not be checked.
+            var outcome = new Outcome(State.pending, "Could not evaluate; see the platform log");
+            seen.put(key, new Seen(fingerprint, now, null, outcome));
+            return outcome;
+        }
+    }
+
+    private static Outcome describe(GovernanceService.Recorded recorded) {
+        var result = recorded.evaluation();
+        State state = result.checkSucceeds() ? State.success
+                : result.decision() == Decision.PENDING ? State.pending : State.failure;
+        var blocking = result.findings().stream()
+                .filter(f -> f.gate() && (f.status() == Status.FAIL || f.status() == Status.PENDING))
+                .map(f -> f.ruleId()).toList();
+        String text = result.decision() + " " + Math.round(result.score()) + "/100"
+                + (blocking.isEmpty() || state == State.success ? "" : ": " + String.join(", ", blocking))
+                + " (evaluation " + recorded.evaluationId() + ")";
+        // The evaluation id goes first when the rule list is too long to keep it at the end.
+        if (text.length() > 140)
+            text = result.decision() + " " + Math.round(result.score()) + "/100 (evaluation " + recorded.evaluationId()
+                    + "): " + String.join(", ", blocking);
+        return new Outcome(state, shorten(text));
+    }
+
+    /** GitHub limits a status description to 140 characters. */
+    private static String shorten(String text) {
+        return text.length() <= 140 ? text : text.substring(0, 137) + "...";
+    }
+}

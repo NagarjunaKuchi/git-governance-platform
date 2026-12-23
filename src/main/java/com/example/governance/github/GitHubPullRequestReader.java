@@ -57,6 +57,30 @@ public class GitHubPullRequestReader {
         this.token = token.strip();
     }
 
+    public record OpenPullRequest(int number, String headSha, String baseBranch, String updatedAt) {}
+
+    public List<OpenPullRequest> openPullRequests(String owner, String name) {
+        requireRepository(owner, name);
+        return list("/repos/" + owner + "/" + name + "/pulls", null, "state=open&").stream()
+                .map(p -> new OpenPullRequest(p.path("number").asInt(), text(p.path("head").path("sha")),
+                        text(p.path("base").path("ref")), p.path("updated_at").asString("")))
+                .toList();
+    }
+
+    /** Needs a token with write access to commit statuses. state is success, pending or failure. */
+    public void setStatus(String owner, String name, String sha, String state, String context, String description) {
+        requireRepository(owner, name);
+        var body = json.writeValueAsString(Map.of("state", state, "context", context, "description", description));
+        send(request("/repos/" + owner + "/" + name + "/statuses/" + sha).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)), 201);
+    }
+
+    private void requireRepository(String owner, String name) {
+        if (!NAME.matcher(owner).matches() || !NAME.matcher(name).matches())
+            throw new IllegalArgumentException("Not a valid owner or repository");
+        if (token.isEmpty()) throw new GitHubUnavailable("GITHUB_TOKEN is not configured");
+    }
+
     public PrSnapshot read(String owner, String name, int number) {
         if (!NAME.matcher(owner).matches() || !NAME.matcher(name).matches() || number <= 0)
             throw new IllegalArgumentException("Not a valid owner, repository or pull request number");
@@ -165,9 +189,13 @@ public class GitHubPullRequestReader {
     }
 
     private List<JsonNode> list(String path, String field) {
+        return list(path, field, "");
+    }
+
+    private List<JsonNode> list(String path, String field, String query) {
         var out = new ArrayList<JsonNode>();
         for (int page = 1; page <= 50; page++) {
-            JsonNode body = get(path + "?per_page=100&page=" + page);
+            JsonNode body = get(path + "?" + query + "per_page=100&page=" + page);
             JsonNode items = field == null ? body : body.path(field);
             if (!items.isArray()) throw new GitHubUnavailable("Unexpected response from GitHub for " + path);
             items.forEach(out::add);

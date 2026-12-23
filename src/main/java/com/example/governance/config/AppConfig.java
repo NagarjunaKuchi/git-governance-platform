@@ -2,13 +2,16 @@ package com.example.governance.config;
 
 import com.example.governance.ai.LlmProperties;
 import com.example.governance.ai.LlmRouter;
+import com.example.governance.watch.WatchProperties;
 import java.time.Clock;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 @Configuration
-@EnableConfigurationProperties({LlmProperties.class, SecurityProperties.class})
+@EnableConfigurationProperties({LlmProperties.class, SecurityProperties.class, WatchProperties.class})
+@EnableScheduling
 public class AppConfig {
     @Bean
     Clock clock() {

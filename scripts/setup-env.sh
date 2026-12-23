@@ -20,5 +20,10 @@ TOKEN_SHA256=$(hash "$token")
 LLM_MODEL=qwen2.5-coder:7b
 # Add a token that can read the repository you want to evaluate:
 GITHUB_TOKEN=
+# Repositories to watch (owner/name, comma separated). Empty = evaluate only on request.
+WATCH_REPOSITORIES=
+# Only pull requests into these branches; empty = all.
+WATCH_BASE_BRANCHES=
+APP_PORT=8080
 ENV
 echo "Wrote .env. Add GITHUB_TOKEN to it, then run: docker compose up -d --build"

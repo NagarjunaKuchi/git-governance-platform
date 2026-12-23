@@ -3,7 +3,7 @@
 Checks pull requests against a versioned policy across eight criteria and records an explainable,
 auditable decision. Deterministic rules decide whether a pull request may merge. AI is advisory only.
 
-**Status: early build. It can read a GitHub pull request and look up its ticket on request. It does not yet call an LLM during an evaluation or post results back to GitHub.**
+**Status: early build. It can read a GitHub pull request and look up its ticket on request. It can poll repositories and publish the result as a commit status. It does not yet call an LLM during an evaluation.**
 
 | Area | State |
 |---|---|
@@ -14,7 +14,8 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
 | Ticket lookup in Jira Cloud or GitHub Issues, chosen by policy | Done, tested against a local fake server, not yet against the real services |
 | Reading a pull request from GitHub on request | Done, tested against a local fake server, not yet against a real pull request |
-| Worker, check-run publishing | Not started |
+| Polling open pull requests and publishing commit statuses | Done, tested against a local fake server, not yet against GitHub |
+| Webhook job worker, check-run publishing (GitHub App) | Not started |
 | AI prompts and structured output parsing | Not started |
 | Dockerfile and Docker Compose for a local trial | Done |
 | CI workflows, rulesets, Kubernetes, metrics, dashboards | Not started |
@@ -43,6 +44,29 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - Stop with `docker compose down`. Adding `-v` also deletes the database and the downloaded model.
 - The API listens on `127.0.0.1` only. This stack is for trials, not production.
 - Evaluations do not call the model yet.
+
+## Publish results on pull requests
+
+The platform can poll GitHub and set a commit status named `governance` on each open pull request. It makes
+outgoing connections only, so GitHub does not need to reach your server.
+
+In `.env` (or the environment):
+
+```bash
+GITHUB_TOKEN=...                      # classic token with the repo:status scope is enough for public repositories
+WATCH_REPOSITORIES=owner/name         # comma separated
+WATCH_BASE_BRANCHES=main              # optional; empty means every open pull request
+```
+
+Restart the app. To block merging, add `governance` to the required status checks in the repository's ruleset.
+GitHub may offer the name only after it has been posted once.
+
+- A pull request is read when it changes, on every poll while `PENDING`, and otherwise every 5 minutes. So a re-run
+  check or a resolved conversation can take up to 5 minutes to show, and an edit up to one poll interval.
+- Each read costs about a dozen API requests against the token's hourly limit. Raise `WATCH_INTERVAL` if many
+  pull requests stay open.
+- An override made through the API turns the status green on the next poll. A later change to the result needs a new one.
+- Run one instance only.
 
 ## Build and test
 

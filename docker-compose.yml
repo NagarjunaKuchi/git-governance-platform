@@ -21,6 +21,9 @@ services:
     image: ollama/ollama:0.40.25
     volumes:
       - ollama-data:/root/.ollama
+    environment:
+      # The default context can be too small for a diff, and overflow is cut off silently.
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -59,7 +62,10 @@ services:
       JIRA_EMAIL: ${JIRA_EMAIL:-}
       JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
       LLM_MODE: INTERNAL
-      LLM_INTERNAL_BASE_URL: http://ollama:11434/v1
+      LLM_INTERNAL_BASE_URL: ${LLM_INTERNAL_BASE_URL:-http://ollama:11434/v1}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-10m}       # CPU-only models are slow
+      LLM_MAX_RETRIES: 0
+      LLM_MAX_DIFF_CHARS: ${LLM_MAX_DIFF_CHARS:-12000}
       LLM_INTERNAL_API_KEY: ollama
       LLM_INTERNAL_MODEL: ${LLM_MODEL:-qwen2.5-coder:7b}
       GOVERNANCE_SECURITY_CLIENTS_0_NAME: admin

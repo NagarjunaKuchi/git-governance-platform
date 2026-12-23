@@ -406,7 +406,9 @@ class ApplicationIT {
             var checks = new com.example.governance.github.GitHubChecks(json,
                     "http://127.0.0.1:" + app.getAddress().getPort(), "123", pem, clock);
             var appWatcher = new com.example.governance.watch.PullRequestWatcher(
-                    watchProperties, reader, checks, service, store, clock);
+                    watchProperties, reader, checks, service, store, clock,
+                    new com.example.governance.review.AiReviewService(new LlmRouter(new LlmProperties(LlmMode.DISABLED,
+                            null, null, java.time.Duration.ofSeconds(5), 0)), reader, service, store, json, 12000));
             statuses.clear();
             appWatcher.poll();
             appWatcher.poll();
@@ -419,6 +421,48 @@ class ApplicationIT {
             assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens") && c.contains("checks"));
         } finally {
             app.stop(0);
+        }
+    }
+
+    @Test
+    void aiReviewKeepsOnlyFindingsTheDiffBearsOutAndAsksOnce() throws Exception {
+        fakePullRequest();
+        fakeGitHub.put("/repos/acme/web/pulls/5/files", json.writeValueAsString(List.of(java.util.Map.of(
+                "filename", "src/A.java", "patch", "@@ -0,0 +1,2 @@\n+String password = \"hunter2\";\n+int x = 1 / 0;"))));
+        var prompts = new java.util.ArrayList<String>();
+        var llm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String answer = json.writeValueAsString(java.util.Map.of("summary", "Adds two lines.", "findings", List.of(
+                java.util.Map.of("severity", "high", "file", "src/A.java", "quote", "int x = 1 / 0;", "issue", "Divides by zero"),
+                java.util.Map.of("severity", "high", "file", "src/A.java", "quote", "exec(userInput)", "issue", "Invented"))));
+        llm.createContext("/", exchange -> {
+            prompts.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] body = json.writeValueAsBytes(java.util.Map.of("id", "1", "object", "chat.completion", "created", 1,
+                    "model", "m", "choices", List.of(java.util.Map.of("index", 0, "finish_reason", "stop",
+                            "message", java.util.Map.of("role", "assistant", "content", "```json\n" + answer + "\n```")))));
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        llm.start();
+        try {
+            var router = new LlmRouter(new LlmProperties(LlmMode.INTERNAL, null, endpoint(llm),
+                    java.time.Duration.ofSeconds(10), 0));
+            var reviews = new com.example.governance.review.AiReviewService(
+                    router, reader, service, store, json, 12000, Runnable::run);
+            var first = reviews.review("acme", "web", 5, SHA);
+            var second = reviews.review("acme", "web", 5, SHA);
+
+            assertThat(first.state()).isEqualTo(com.example.governance.review.AiReviewService.State.DONE);
+            assertThat(first.review().findings()).extracting("issue").containsExactly("Divides by zero");
+            assertThat(first.review().discarded()).isEqualTo(1);
+            assertThat(first.review().findings().getFirst().line()).isEqualTo(2);
+            assertThat(prompts.getFirst()).contains("json_schema");
+            assertThat(second.review()).isEqualTo(first.review());
+            assertThat(prompts).hasSize(1);
+            assertThat(prompts.getFirst()).contains("[REDACTED]").doesNotContain("hunter2").contains("DIFF-");
+        } finally {
+            llm.stop(0);
         }
     }
 

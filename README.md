@@ -11,12 +11,12 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | PostgreSQL schema, job queue, append-only audit history | Done, tested on PostgreSQL 16 |
 | REST API (evaluate, policies, overrides) with role-based tokens | Done, tested |
 | GitHub webhook receiver (signature, dedupe, coalescing) | Done, tested. Jobs are queued; no worker consumes them yet |
-| LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
+| LLM client with external / internal / disabled switch and secret redaction | Done. Used by the AI review only; it never affects a score or result |
 | Ticket lookup in Jira Cloud or GitHub Issues, chosen by policy | Done, tested against a local fake server, not yet against the real services |
 | Reading a pull request from GitHub on request | Done, tested against a local fake server, not yet against a real pull request |
-| Polling open pull requests and publishing commit statuses | Done, tested against a local fake server, not yet against GitHub |
-| Webhook job worker, check-run publishing (GitHub App) | Not started |
-| AI prompts and structured output parsing | Not started |
+| Polling open pull requests and publishing commit statuses or check runs (GitHub App) | Done, check runs tried on a real pull request |
+| Webhook job worker | Not started |
+| Advisory AI review with structured output | Done, tested with a stand-in model and a few samples on a real one, not yet on a real pull request |
 | Dockerfile and Docker Compose for a local trial | Done |
 | CI workflows, rulesets, Kubernetes, metrics, dashboards | Not started |
 
@@ -89,6 +89,31 @@ request's **Checks** tab (not the Actions tab).
    status does not sit next to the check run.
 7. In the ruleset, remove the required check `governance` and add it again with your App as its source. Then only
    your App can satisfy it.
+
+## AI review
+
+With a GitHub App configured, each pull request commit is also reviewed by the LLM, in the background and one at a
+time. The findings appear under **AI review** in the `governance` check run. They are **advisory**: they never change
+the score or the result.
+
+- It runs only when both the service (`LLM_MODE`) and the repository policy (`llmMode`) allow it; the stricter wins.
+- A finding is kept only if the code it quotes is in an added line of the diff. This does not prove the finding right.
+- Files are reviewed whole, up to `LLM_MAX_DIFF_CHARS` in total; generated files (`sizeExclusions`) are skipped.
+- Secrets are redacted by pattern before sending, which will not catch every secret.
+
+The default model is `qwen2.5-coder:7b`. In a trial with planted bugs (SQL injection, division by zero) it found
+them; `qwen2.5-coder:3b` mostly returned nothing, so an empty result from a small model means little. Loaded with an
+8192-token context, 7B took about 5.6 GB of memory, and one small change took 2 to 3 minutes on 2 CPU cores. This was
+a handful of samples, not a benchmark. With Docker Compose:
+
+```bash
+docker compose up -d ollama
+docker compose run --rm ollama-pull
+docker compose up -d --build --no-deps app
+```
+
+To use a model on another machine, set `LLM_INTERNAL_BASE_URL=http://<host>:11434/v1`. Ollama has no login, so allow
+only this server through that machine's firewall.
 
 ## Build and test
 

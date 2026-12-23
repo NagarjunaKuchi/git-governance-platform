@@ -8,6 +8,7 @@ import com.example.governance.github.GitHubPullRequestReader;
 import com.example.governance.github.GitHubPullRequestReader.OpenPullRequest;
 import com.example.governance.persistence.GovernanceStore;
 import com.example.governance.persistence.GovernanceStore.OverrideRecord;
+import com.example.governance.review.AiReviewService;
 import com.example.governance.service.GovernanceService;
 import java.time.Clock;
 import java.time.Instant;
@@ -48,17 +49,20 @@ public class PullRequestWatcher {
     private final GovernanceService service;
     private final GovernanceStore store;
     private final Clock clock;
+    private final AiReviewService aiReviews;
     private final Map<String, Seen> seen = new HashMap<>();
     private final Map<String, Outcome> published = new HashMap<>();
 
     public PullRequestWatcher(WatchProperties properties, GitHubPullRequestReader github, GitHubChecks checks,
-                              GovernanceService service, GovernanceStore store, Clock clock) {
+                              GovernanceService service, GovernanceStore store, Clock clock,
+                              AiReviewService aiReviews) {
         this.properties = properties;
         this.github = github;
         this.checks = checks;
         this.service = service;
         this.store = store;
         this.clock = clock;
+        this.aiReviews = aiReviews;
     }
 
     @Scheduled(fixedDelayString = "${governance.watch.interval:60s}", initialDelayString = "${governance.watch.initial-delay:10s}")
@@ -81,7 +85,8 @@ public class PullRequestWatcher {
         // A result belongs to a commit, so pull requests sharing a head commit share the worst result.
         var bySha = new LinkedHashMap<String, List<Outcome>>();
         for (var pr : open)
-            bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>()).add(outcome(repository, parts, pr));
+            bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>())
+                    .add(withAiReview(parts, pr, outcome(repository, parts, pr)));
 
         bySha.forEach((sha, outcomes) -> {
             Outcome worst = outcomes.stream().max((a, b) -> a.state().compareTo(b.state())).orElseThrow();
@@ -104,6 +109,18 @@ public class PullRequestWatcher {
         seen.keySet().removeIf(k -> k.startsWith(repository + "#") && !numbers.contains(k));
         published.keySet().removeIf(k -> k.startsWith(repository + "@")
                 && !bySha.containsKey(k.substring(k.indexOf('@') + 1)));
+    }
+
+    /** Only a check run has room for the review. A problem here never holds back the result. */
+    private Outcome withAiReview(String[] parts, OpenPullRequest pr, Outcome outcome) {
+        if (!checks.enabled()) return outcome;
+        try {
+            String section = CheckReport.ai(aiReviews.review(parts[0], parts[1], pr.number(), pr.headSha()));
+            return new Outcome(outcome.state(), outcome.description(), outcome.title(), outcome.report() + section);
+        } catch (RuntimeException e) {
+            log.warn("Could not add the AI review for #{}: {}", pr.number(), e.getMessage());
+            return outcome;
+        }
     }
 
     private Outcome outcome(String repository, String[] parts, OpenPullRequest pr) {

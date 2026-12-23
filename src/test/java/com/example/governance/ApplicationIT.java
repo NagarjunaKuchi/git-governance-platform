@@ -107,6 +107,11 @@ class ApplicationIT {
     }
 
     @Autowired com.example.governance.watch.PullRequestWatcher watcher;
+    @Autowired com.example.governance.watch.WatchProperties watchProperties;
+    @Autowired com.example.governance.github.GitHubPullRequestReader reader;
+    @Autowired com.example.governance.service.GovernanceService service;
+    @Autowired com.example.governance.persistence.GovernanceStore store;
+    @Autowired java.time.Clock clock;
     @Autowired JiraTicketClient jira;
     @Autowired GitHubIssueClient githubIssues;
     @LocalServerPort int port;
@@ -372,6 +377,49 @@ class ApplicationIT {
         watcher.poll();
         assertThat(statuses.getLast()).contains("\"state\":\"pending\"").contains("Could not evaluate");
         fakeGitHub.remove("/repos/acme/web/pulls");
+    }
+
+    @Test
+    void watcherPublishesCheckRunsWhenAnAppIsConfigured() throws Exception {
+        var generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        String key = java.util.Base64.getEncoder().encodeToString(generator.generateKeyPair().getPrivate().getEncoded());
+        String pem = "-----BEGIN PRIVATE KEY-----\n" + key + "\n-----END PRIVATE KEY-----";
+        var calls = new java.util.ArrayList<String>();
+        var app = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        app.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            calls.add(path + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            boolean created = exchange.getRequestMethod().equals("POST");
+            String body = path.endsWith("/installation") ? "{\"id\":7}"
+                    : path.endsWith("/access_tokens") ? "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}" : "{}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(created ? 201 : 200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        app.start();
+        try {
+            // The other watcher test changes the stand-in GitHub, so start from a complete pull request.
+            fakePullRequest();
+            openPullRequest("c1");
+            var checks = new com.example.governance.github.GitHubChecks(json,
+                    "http://127.0.0.1:" + app.getAddress().getPort(), "123", pem, clock);
+            var appWatcher = new com.example.governance.watch.PullRequestWatcher(
+                    watchProperties, reader, checks, service, store, clock);
+            statuses.clear();
+            appWatcher.poll();
+            appWatcher.poll();
+
+            assertThat(statuses).isEmpty();
+            var runs = calls.stream().filter(c -> c.contains("/check-runs ")).toList();
+            assertThat(runs).hasSize(1);
+            assertThat(runs.getFirst()).startsWith("/repos/acme/web/check-runs ").contains("\"name\":\"governance\"")
+                    .contains(SHA).contains("\"conclusion\":\"").contains("### Score");
+            assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens") && c.contains("checks"));
+        } finally {
+            app.stop(0);
+        }
     }
 
     private static HttpServer fakeLlm(String name, List<String> received) throws IOException {

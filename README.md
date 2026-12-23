@@ -68,6 +68,28 @@ GitHub may offer the name only after it has been posted once.
 - An override made through the API turns the status green on the next poll. A later change to the result needs a new one.
 - Run one instance only.
 
+### Check runs with a full report
+
+A commit status holds only one short line. With a GitHub App, the platform publishes a check run named
+`governance` instead, with each failed rule, the reason, how to fix it and the score. It appears in the pull
+request's **Checks** tab (not the Actions tab).
+
+1. GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**. Give it a unique name and any
+   homepage URL. Untick **Webhook → Active**. Under **Repository permissions** set **Checks: Read and write**.
+2. Create it, note the **App ID**, and **Generate a private key**. A `.pem` file downloads.
+3. **Install App** on your account, for the watched repositories only.
+4. On the server, in `.env`:
+   ```bash
+   GITHUB_APP_ID=123456
+   GITHUB_APP_PRIVATE_KEY=...   # output of: base64 -w0 your-app.private-key.pem
+   ```
+   Keep the key out of chat and out of git. Keep `GITHUB_TOKEN`: it is still used to read pull requests.
+5. Restart the app.
+6. A commit status posted earlier stays on its commit. Push a new commit to open pull requests, so that an old
+   status does not sit next to the check run.
+7. In the ruleset, remove the required check `governance` and add it again with your App as its source. Then only
+   your App can satisfy it.
+
 ## Build and test
 
 ```bash

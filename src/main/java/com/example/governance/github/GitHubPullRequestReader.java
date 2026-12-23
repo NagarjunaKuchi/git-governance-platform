@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -193,6 +194,9 @@ public class GitHubPullRequestReader {
                 throw new GitHubUnavailable("GitHub answered " + response.statusCode() + " for " + request.uri().getPath());
             return response;
         } catch (IOException e) {
+            // The exception names the network or TLS problem; request headers, and so the token, are not in it.
+            LoggerFactory.getLogger(GitHubPullRequestReader.class)
+                    .warn("Could not reach {}: {}", request.uri(), e.toString());
             throw new GitHubUnavailable("GitHub could not be reached");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

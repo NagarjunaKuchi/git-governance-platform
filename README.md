@@ -12,7 +12,8 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | REST API (evaluate, policies, overrides) with role-based tokens | Done, tested |
 | GitHub webhook receiver (signature, dedupe, coalescing) | Done, tested. Jobs are queued; no worker consumes them yet |
 | LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
-| GitHub and Jira clients, worker, check-run publishing | Not started |
+| Ticket lookup in Jira Cloud or GitHub Issues, chosen by policy | Done, tested against a local fake server, not yet against the real services |
+| Reading pull requests from GitHub, worker, check-run publishing | Not started |
 | AI prompts and structured output parsing | Not started |
 | CI workflows, rulesets, Dockerfile, Kubernetes, metrics, dashboards | Not started |
 
@@ -81,6 +82,21 @@ a result produced this way is not proof about a real pull request.
 
 Policy lookup order: repository, then owner, then [`default-policy.yaml`](src/main/resources/default-policy.yaml).
 A stored policy replaces the whole document; there is no field-by-field merge.
+
+## Ticket system switch
+
+Set `ticketProvider` in a policy, so each owner or repository can choose its own.
+
+| | `JIRA` (default) | `GITHUB_ISSUES` |
+|---|---|---|
+| Branch | `feature/PROJ-123-user-login` | `feature/GH-123-user-login` |
+| PR title | `feat(PROJ-123): add user login` | `feat(GH-123): add user login` |
+| Valid ticket | status `In Progress` or `In Review` | open issue in the same repository |
+| Settings | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | `GITHUB_TOKEN` (optional for public repositories) |
+
+A pull request number is not accepted as an issue. GitHub limits requests without a token much more tightly,
+so set one outside of trials. If the ticket system cannot be reached or is not configured, the result is
+`PENDING`, never a pass. The service looks a ticket up when the submitted snapshot has no `ticket`.
 
 ## LLM switch
 

@@ -5,8 +5,10 @@ import com.example.governance.persistence.GovernanceStore;
 import com.example.governance.policy.Policy;
 import com.example.governance.policy.PolicyParser;
 import com.example.governance.rules.Rules;
+import com.example.governance.ticket.TicketClient;
 import com.example.governance.scoring.Aggregator;
 import java.time.Clock;
+import java.util.List;
 import java.util.Locale;
 import jakarta.annotation.Nullable;
 import org.springframework.stereotype.Service;
@@ -31,7 +33,10 @@ public class GovernanceService {
     private final GovernanceStore store;
     private final Clock clock;
 
-    public GovernanceService(GovernanceStore store, Clock clock) {
+    private final List<TicketClient> ticketClients;
+
+    public GovernanceService(GovernanceStore store, Clock clock, List<TicketClient> ticketClients) {
+        this.ticketClients = ticketClients;
         this.store = store;
         this.clock = clock;
     }
@@ -51,11 +56,21 @@ public class GovernanceService {
     /** Runs the deterministic rules. AI findings are added by the AI engine in a later phase. */
     public Recorded evaluate(PrSnapshot pr, String actor) {
         var resolved = resolvePolicy(pr.repository());
+        pr = withTicket(pr, resolved.policy());
         var findings = Rules.evaluate(pr, resolved.policy(), clock.instant());
         var result = Aggregator.aggregate(findings, resolved.policy(),
                 Rules.branchType(pr, resolved.policy()).orElse(null), pr.protection().available());
         long id = store.saveEvaluation(pr, result, resolved.versionId(), resolved.sha256(), ENGINE_VERSION, actor);
         return new Recorded(id, result, resolved.source());
+    }
+
+    /** Looks the ticket up in the system the policy selects, unless the caller already supplied one. */
+    private PrSnapshot withTicket(PrSnapshot pr, Policy policy) {
+        if (pr.ticket() != null) return pr;
+        var key = Rules.ticketKey(pr, policy);
+        if (key.isEmpty()) return pr;
+        var client = ticketClients.stream().filter(c -> c.provider() == policy.ticketProvider()).findFirst().orElseThrow();
+        return pr.withTicket(client.fetch(pr.repository(), key.get()));
     }
 
     public GovernanceStore.OverrideRecord override(long evaluationId, String approver, String justification) {

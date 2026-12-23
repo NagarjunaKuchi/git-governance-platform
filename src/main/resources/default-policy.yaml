@@ -17,7 +17,11 @@ branchTypes:
   feature: { maxAgeDays: 5, allowConditional: false }
   bugfix:  { maxAgeDays: 3, allowConditional: false }
   hotfix:  { maxAgeDays: 1, allowConditional: true }
-allowedTicketStatuses: [In Progress, In Review]
+# JIRA (keys like PROJ-123) or GITHUB_ISSUES (keys like GH-123, an issue in the same repository)
+ticketProvider: JIRA
+ticketStatuses:
+  JIRA: [In Progress, In Review]
+  GITHUB_ISSUES: [open]
 maxFiles: 10
 maxLines: 400
 sizeExclusions:

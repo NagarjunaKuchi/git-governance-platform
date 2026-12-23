@@ -72,6 +72,11 @@ public final class Model {
             List<CheckRun> checks, @Nullable Ticket ticket, Protection protection,
             boolean strategyDocumentPresent, @Nullable Instant readyForReviewAt) {
 
+        public PrSnapshot withTicket(Ticket found) {
+            return new PrSnapshot(repository, number, headSha, baseBranch, headBranch, branchCreatedAt, title, body, author,
+                    commits, files, reviews, threads, checks, found, protection, strategyDocumentPresent, readyForReviewAt);
+        }
+
         public PrSnapshot {
             require(repository != null && repository.matches("[\\w.-]+/[\\w.-]+"), "repository must be owner/name");
             require(number > 0, "number must be positive");

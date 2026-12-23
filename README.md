@@ -169,6 +169,9 @@ a result produced this way is not proof about a real pull request.
 
 ## How a decision is made
 
+The PR title must be `type(TICKET): summary` (10 characters or more) and share a meaningful word with a commit
+subject or a changed path. This catches unrelated titles; it does not check that the title is accurate.
+
 1. Any failed mandatory gate gives `FAIL`, whatever the score.
 2. Otherwise, any unfinished gate (missing approval, check still running, ticket system down) gives `PENDING`.
 3. Otherwise the score decides: below 75 `FAIL`, 75 to 89 `CONDITIONAL`, 90 or more `PASS`.

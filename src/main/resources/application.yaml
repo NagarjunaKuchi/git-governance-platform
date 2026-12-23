@@ -15,6 +15,14 @@ governance:
     app-slug: ${GITHUB_APP_SLUG:git-governance}
     api-url: ${GITHUB_API_URL:https://api.github.com}
     token: ${GITHUB_TOKEN:}                   # optional for public repositories
+    app-id: ${GITHUB_APP_ID:}                 # with the key: publish check runs instead of commit statuses
+    app-private-key: ${GITHUB_APP_PRIVATE_KEY:}  # the App's .pem, or base64 of that file
+  watch:                                      # polls GitHub and publishes each result
+    repositories: ${WATCH_REPOSITORIES:}      # owner/name, comma separated; empty = off
+    base-branches: ${WATCH_BASE_BRANCHES:}    # only PRs into these branches; empty = all
+    interval: ${WATCH_INTERVAL:60s}
+    recheck-after: 5m
+    status-context: governance
   jira:
     base-url: ${JIRA_BASE_URL:}               # https://your-domain.atlassian.net
     email: ${JIRA_EMAIL:}

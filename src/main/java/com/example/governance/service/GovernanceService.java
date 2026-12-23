@@ -55,13 +55,37 @@ public class GovernanceService {
 
     /** Runs the deterministic rules. AI findings are added by the AI engine in a later phase. */
     public Recorded evaluate(PrSnapshot pr, String actor) {
+        return evaluate(pr, actor, false);
+    }
+
+    /** Like evaluate, but returns the latest record when nothing that matters has changed, so polling adds no rows. */
+    public Recorded evaluateIfChanged(PrSnapshot pr, String actor) {
+        return evaluate(pr, actor, true);
+    }
+
+    private Recorded evaluate(PrSnapshot pr, String actor, boolean onlyIfChanged) {
         var resolved = resolvePolicy(pr.repository());
         pr = withTicket(pr, resolved.policy());
         var findings = Rules.evaluate(pr, resolved.policy(), clock.instant());
         var result = Aggregator.aggregate(findings, resolved.policy(),
                 Rules.branchType(pr, resolved.policy()).orElse(null), pr.protection().available());
+        if (onlyIfChanged) {
+            var last = store.latestEvaluation(pr.repository(), pr.number()).orElse(null);
+            if (last != null && last.headSha().equals(pr.headSha()) && last.policySha256().equals(resolved.sha256())
+                    && sameOutcome(last.result(), result))
+                return new Recorded(last.id(), last.result(), resolved.source());
+        }
         long id = store.saveEvaluation(pr, result, resolved.versionId(), resolved.sha256(), ENGINE_VERSION, actor);
         return new Recorded(id, result, resolved.source());
+    }
+
+    private static boolean sameOutcome(Evaluation a, Evaluation b) {
+        return a.decision() == b.decision() && Math.abs(a.score() - b.score()) < 0.01 && a.enforcement() == b.enforcement()
+                && findingKeys(a).equals(findingKeys(b));
+    }
+
+    private static List<String> findingKeys(Evaluation e) {
+        return e.findings().stream().map(f -> f.ruleId() + " " + f.status()).sorted().toList();
     }
 
     /** Looks the ticket up in the system the policy selects, unless the caller already supplied one. */

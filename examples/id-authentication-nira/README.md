@@ -41,5 +41,6 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
 | Everything in place | `PASS` |
 | PR title without `GH-1`, or a closed issue | `FAIL` |
 
-The result is returned by the API only. It is not yet posted on the pull request, so it does not block a merge.
+To show the result on the pull request, set `WATCH_REPOSITORIES=NagarjunaKuchi/id-authentication-nira` and
+`WATCH_BASE_BRANCHES=governance-test`, then add `governance` to the ruleset's required checks. See the main README.
 The missing `docs/BRANCHING.md` and merge settings that allow more than squash lower the score slightly.

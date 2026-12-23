@@ -43,13 +43,18 @@ services:
   app:
     build: .
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
     environment:
       DB_URL: jdbc:postgresql://db:5432/governance
       DB_USER: governance
       DB_PASSWORD: ${DB_PASSWORD}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      WATCH_REPOSITORIES: ${WATCH_REPOSITORIES:-}
+      WATCH_BASE_BRANCHES: ${WATCH_BASE_BRANCHES:-}
+      WATCH_INTERVAL: ${WATCH_INTERVAL:-60s}
       JIRA_BASE_URL: ${JIRA_BASE_URL:-}
       JIRA_EMAIL: ${JIRA_EMAIL:-}
       JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}

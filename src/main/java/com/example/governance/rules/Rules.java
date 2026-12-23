@@ -5,6 +5,7 @@ import static com.example.governance.domain.Model.Finding.*;
 
 import com.example.governance.domain.Model.*;
 import com.example.governance.policy.Policy;
+import com.example.governance.policy.TicketProvider;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
@@ -50,6 +51,12 @@ public final class Rules {
         return m.matches() ? Optional.of(m.group(1)) : Optional.empty();
     }
 
+    /** The ticket key in the branch name, if the name is well formed. */
+    public static Optional<String> ticketKey(PrSnapshot pr, Policy policy) {
+        Matcher m = Pattern.compile(policy.branchPattern()).matcher(pr.headBranch());
+        return m.matches() ? Optional.of(m.group(2)) : Optional.empty();
+    }
+
     private static void branching(PrSnapshot pr, Policy policy, Instant now, String type, List<Finding> out) {
         if (type == null || !policy.branchTypes().containsKey(type)) {
             out.add(fail(BRANCHING, "branch.name", 0.5, true, "Branch name does not match type/TICKET-ID-description",
@@ -93,7 +100,8 @@ public final class Rules {
         if (t == null || !key.equals(t.key()) || t.lookup() == TicketLookup.UNAVAILABLE) {
             out.add(pending(TRACEABILITY, "ticket.exists", "Waiting for the ticket system to confirm " + key));
         } else if (t.lookup() == TicketLookup.NOT_FOUND) {
-            out.add(fail(TRACEABILITY, "ticket.exists", 1, true, "Ticket does not exist", key, "Reference a real ticket"));
+            out.add(fail(TRACEABILITY, "ticket.exists", 1, true, "Ticket does not exist", key, policy.ticketProvider() == TicketProvider.GITHUB_ISSUES
+                    ? "Use GH-<number> of an issue in this repository" : "Reference a real Jira ticket"));
         } else if (policy.allowedTicketStatuses().stream().noneMatch(s -> s.equalsIgnoreCase(t.status()))) {
             out.add(fail(TRACEABILITY, "ticket.status", 0.5, true, "Ticket status does not allow work",
                     key + " is " + t.status(), "Move the ticket to one of " + policy.allowedTicketStatuses()));

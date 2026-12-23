@@ -16,7 +16,8 @@ public record Policy(
         boolean requireHumanWhenAiUnavailable,
         String branchPattern,
         Map<String, BranchType> branchTypes,
-        List<String> allowedTicketStatuses,
+        TicketProvider ticketProvider,
+        Map<TicketProvider, List<String>> ticketStatuses,
         int maxFiles,
         int maxLines,
         List<String> sizeExclusions,
@@ -39,7 +40,9 @@ public record Policy(
         check(branchPattern != null, "branchPattern is required");
         check(Pattern.compile(branchPattern).matcher("").groupCount() >= 2, "branchPattern needs groups: type, ticket");
         check(branchTypes != null && !branchTypes.isEmpty(), "branchTypes is required");
-        check(allowedTicketStatuses != null && !allowedTicketStatuses.isEmpty(), "allowedTicketStatuses is required");
+        check(ticketProvider != null, "ticketProvider must be JIRA or GITHUB_ISSUES");
+        check(ticketStatuses != null && ticketStatuses.get(ticketProvider) != null && !ticketStatuses.get(ticketProvider).isEmpty(),
+                "ticketStatuses needs a list for the chosen ticketProvider");
         check(maxFiles > 0 && maxLines > 0, "maxFiles and maxLines must be positive");
         check(requiredSections != null && !requiredSections.isEmpty(), "requiredSections is required");
         check(minApprovals >= 1, "minApprovals must be at least 1");
@@ -49,6 +52,10 @@ public record Policy(
         weights = new EnumMap<>(weights);
         sizeExclusions = sizeExclusions == null ? List.of() : List.copyOf(sizeExclusions);
         nonOverridableRules = nonOverridableRules == null ? List.of() : List.copyOf(nonOverridableRules);
+    }
+
+    public List<String> allowedTicketStatuses() {
+        return ticketStatuses.get(ticketProvider);
     }
 
     private static void check(boolean ok, String message) {

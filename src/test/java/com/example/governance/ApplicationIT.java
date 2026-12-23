@@ -7,6 +7,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.example.governance.ai.LlmMode;
 import com.example.governance.ai.LlmProperties;
 import com.example.governance.ai.LlmRouter;
+import com.example.governance.domain.Model.Commit;
+import com.example.governance.domain.Model.Ticket;
+import com.example.governance.domain.Model.TicketLookup;
+import com.example.governance.ticket.GitHubIssueClient;
+import com.example.governance.ticket.JiraTicketClient;
 import com.example.governance.persistence.JobQueue;
 import com.example.governance.policy.PolicyParser;
 import com.sun.net.httpserver.HttpServer;
@@ -44,6 +49,10 @@ class ApplicationIT {
         registry.add("spring.datasource.username", () -> System.getenv("IT_DB_USER"));
         registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("IT_DB_PASSWORD", ""));
         registry.add("governance.github.webhook-secret", () -> "test-webhook-secret");
+        registry.add("governance.github.api-url", () -> fakeTicketsUrl);
+        registry.add("governance.jira.base-url", () -> fakeTicketsUrl);
+        registry.add("governance.jira.email", () -> "bot@example.com");
+        registry.add("governance.jira.api-token", () -> "t");
         String[][] clients = {{"ci", "ci-token", "EVALUATOR"}, {"admin", "admin-token", "POLICY_ADMIN"},
                 {"lead", "lead-token", "OVERRIDER"}, {"dev", "dev-token", "OVERRIDER"}};
         for (int i = 0; i < clients.length; i++) {
@@ -55,6 +64,36 @@ class ApplicationIT {
         }
     }
 
+    static final HttpServer fakeTickets;
+    static final String fakeTicketsUrl;
+
+    /** Plays both GitHub and Jira: path, status and body are fixed. Unknown paths are 404. */
+    static {
+        var routes = java.util.Map.of(
+                "/repos/acme/shop", "{}",
+                "/repos/acme/shop/issues/1", "{\"state\":\"open\"}",
+                "/repos/acme/shop/issues/2", "{\"state\":\"closed\"}",
+                "/repos/acme/shop/issues/3", "{\"state\":\"open\",\"pull_request\":{}}",
+                "/rest/api/3/myself", "{}",
+                "/rest/api/3/issue/PROJ-1", "{\"fields\":{\"status\":{\"name\":\"In Progress\"}}}");
+        try {
+            fakeTickets = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        fakeTickets.createContext("/", exchange -> {
+            String body = routes.get(exchange.getRequestURI().getPath());
+            byte[] bytes = (body == null ? "{}" : body).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(body == null ? 404 : 200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        fakeTickets.start();
+        fakeTicketsUrl = "http://127.0.0.1:" + fakeTickets.getAddress().getPort();
+    }
+
+    @Autowired JiraTicketClient jira;
+    @Autowired GitHubIssueClient githubIssues;
     @LocalServerPort int port;
     @Autowired JsonMapper json;
     @Autowired JdbcClient jdbc;
@@ -189,6 +228,37 @@ class ApplicationIT {
 
     private String status(long id) {
         return jdbc.sql("select status from evaluation_job where id = ?").param(id).query(String.class).single();
+    }
+
+    @Test
+    void ticketClientsSeparateMissingFromUnreachable() {
+        assertThat(githubIssues.fetch("acme/shop", "GH-1")).isEqualTo(new Ticket("GH-1", TicketLookup.FOUND, "open"));
+        assertThat(githubIssues.fetch("acme/shop", "GH-2").status()).isEqualTo("closed");
+        for (String key : List.of("GH-3", "GH-99", "PROJ-1"))
+            assertThat(githubIssues.fetch("acme/shop", key).lookup()).as(key).isEqualTo(TicketLookup.NOT_FOUND);
+        assertThat(githubIssues.fetch("acme/hidden", "GH-1").lookup()).isEqualTo(TicketLookup.UNAVAILABLE);
+        assertThat(githubIssues.fetch("acme/..", "GH-1").lookup()).isEqualTo(TicketLookup.UNAVAILABLE);
+        assertThat(jira.fetch("acme/shop", "PROJ-1").status()).isEqualTo("In Progress");
+        assertThat(jira.fetch("acme/shop", "PROJ-2").lookup()).isEqualTo(TicketLookup.NOT_FOUND);
+        var unconfigured = new JiraTicketClient(json, "", "", "");
+        assertThat(unconfigured.fetch("acme/shop", "PROJ-1").lookup()).isEqualTo(TicketLookup.UNAVAILABLE);
+        assertThatThrownBy(() -> new JiraTicketClient(json, "http://jira.example.com", "a", "b"))
+                .hasMessageContaining("https");
+    }
+
+    @Test
+    void policySwitchSelectsTheTicketSystem() throws Exception {
+        String github = PolicyParser.defaultYaml().replace("ticketProvider: JIRA", "ticketProvider: GITHUB_ISSUES");
+        var pr = new Pr();
+        pr.ticket = null;
+        pr.branch = "feature/GH-1-login";
+        pr.title = "feat(GH-1): add login support";
+        pr.commits = List.of(new Commit(SHA, pr.title, 1));
+        // With Jira (the default) the same key is looked up in Jira, where it does not exist.
+        assertThat(evaluate(pr).get("evaluation").get("decision").asString()).isEqualTo("FAIL");
+        assertThat(send("POST", "/api/v1/policies/acme/shop", "admin-token", java.util.Map.of("yaml", github)).statusCode())
+                .isEqualTo(201);
+        assertThat(evaluate(pr).get("evaluation").get("decision").asString()).isEqualTo("PASS");
     }
 
     private static HttpServer fakeLlm(String name, List<String> received) throws IOException {

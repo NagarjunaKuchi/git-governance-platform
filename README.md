@@ -11,12 +11,12 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | PostgreSQL schema, job queue, append-only audit history | Done, tested on PostgreSQL 16 |
 | REST API (evaluate, policies, overrides) with role-based tokens | Done, tested |
 | GitHub webhook receiver (signature, dedupe, coalescing) | Done, tested. Jobs are queued; no worker consumes them yet |
-| LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
+| LLM client with external / internal / disabled switch and secret redaction | Done. Used by the AI review only; it never affects a score or result |
 | Ticket lookup in Jira Cloud or GitHub Issues, chosen by policy | Done, tested against a local fake server, not yet against the real services |
 | Reading a pull request from GitHub on request | Done, tested against a local fake server, not yet against a real pull request |
-| Polling open pull requests and publishing commit statuses | Done, tested against a local fake server, not yet against GitHub |
-| Webhook job worker, check-run publishing (GitHub App) | Not started |
-| AI prompts and structured output parsing | Not started |
+| Polling open pull requests and publishing commit statuses or check runs (GitHub App) | Done, check runs tried on a real pull request |
+| Webhook job worker | Not started |
+| Advisory AI review with structured output | Done, tested with a stand-in model and a few samples on a real one, not yet on a real pull request |
 | Dockerfile and Docker Compose for a local trial | Done |
 | CI workflows, rulesets, Kubernetes, metrics, dashboards | Not started |
 

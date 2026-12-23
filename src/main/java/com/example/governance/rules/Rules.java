@@ -11,6 +11,11 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.stream.Collectors;
+import java.util.Locale;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -179,13 +184,49 @@ public final class Rules {
         }
     }
 
+    /** Words too common to show what a change is about. */
+    private static final Set<String> COMMON_WORDS = Set.of("add", "added", "adds", "and", "are", "change", "changed",
+            "changes", "code", "file", "files", "fix", "fixed", "fixes", "for", "from", "into", "java", "main", "new",
+            "not", "src", "test", "tests", "that", "the", "this", "update", "updated", "updates", "use", "with");
+
+    /**
+     * A plain consistency check, not an understanding of the change: the title must share a word with a commit
+     * subject or a changed path. Both are written by the author, so it catches unrelated titles, not dishonest ones.
+     */
+    private static void titleMatchesChange(PrSnapshot pr, List<Finding> out) {
+        var title = words(pr.title().substring(pr.title().indexOf(": ") + 2));
+        var change = new HashSet<String>();
+        pr.commits().forEach(c -> change.addAll(words(c.message().lines().findFirst().orElse("")
+                .replaceFirst("^[a-z]+(\\([^)]*\\))?!?: *", ""))));
+        pr.files().forEach(f -> change.addAll(words(f.path())));
+        boolean related = title.stream().anyMatch(t -> change.stream().anyMatch(c -> sameWord(t, c)));
+        out.add(related
+                ? pass(COMMIT_HYGIENE, "commit.title-matches-change", "PR title relates to the commits or changed files")
+                : fail(COMMIT_HYGIENE, "commit.title-matches-change", 0.25, true,
+                        "PR title shares no meaningful word with the commit messages or changed file names",
+                        pr.title(), "Say in the title what this change does"));
+    }
+
+    private static Set<String> words(String text) {
+        return Arrays.stream(text.split("[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])"))
+                .map(w -> w.toLowerCase(Locale.ROOT))
+                .filter(w -> w.length() >= 3 && !COMMON_WORDS.contains(w))
+                .collect(Collectors.toSet());
+    }
+
+    /** Also matches close forms such as "login"/"logins" and "authenticate"/"authentication". */
+    private static boolean sameWord(String a, String b) {
+        return a.equals(b) || (a.length() >= 5 && b.length() >= 5 && a.regionMatches(0, b, 0, 5));
+    }
+
     private static void commits(PrSnapshot pr, String ticket, List<Finding> out) {
         String scope = ticket == null ? "[A-Z][A-Z0-9]+-[0-9]+" : Pattern.quote(ticket);
         boolean ok = pr.title().matches("(feat|fix|refactor|perf|test|docs|build|ci|chore|style|revert)\\(" + scope + "\\)!?: \\S.{9,}");
+        if (ok) titleMatchesChange(pr, out);
         out.add(ok
                 ? pass(COMMIT_HYGIENE, "commit.pr-title", "PR title is a valid squash commit message")
                 : fail(COMMIT_HYGIENE, "commit.pr-title", 0.5, true, "PR title is not a Conventional Commit with the ticket ID",
-                        pr.title(), "For example feat(PROJ-123): add authentication framework"));
+                        pr.title(), "Use type(TICKET): summary of at least 10 characters, for example feat(PROJ-123): add authentication framework"));
         var vague = pr.commits().stream().map(c -> c.message().lines().findFirst().orElse(""))
                 .filter(s -> VAGUE.matcher(s.replaceFirst("^[a-z]+(\\([^)]*\\))?!?: *", "")
                         .replaceAll("\\b[A-Z][A-Z0-9]+-[0-9]+\\b:? *", "").strip()).matches())

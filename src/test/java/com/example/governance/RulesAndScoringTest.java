@@ -86,6 +86,21 @@ class RulesAndScoringTest {
     }
 
     @Test
+    void titleUnrelatedToTheChangeFails() {
+        var pr = new Pr();
+        pr.commits = List.of(new Commit(SHA, "test(PROJ-123): add a file with deliberate bugs", 1));
+        pr.files = List.of(new ChangedFile("docs/trial/UserLookup.java", 5, 0));
+        pr.title = "test(PROJ-123): Alpha Bravo Charlie Delta";
+        var result = run(pr.build());
+        assertThat(failedRules(result)).containsExactly("commit.title-matches-change");
+        assertThat(result.decision()).isEqualTo(Decision.FAIL);
+        for (String related : List.of("reproduce the deliberate bug", "exercise the lookup example")) {
+            pr.title = "test(PROJ-123): " + related;
+            assertThat(failedRules(run(pr.build()))).as(related).isEmpty();
+        }
+    }
+
+    @Test
     void ticketKeyMustMatchExactly() {
         var pr = new Pr();
         pr.commits = List.of(new Commit(SHA, "feat(PROJ-1234): add login", 1));
@@ -120,7 +135,7 @@ class RulesAndScoringTest {
         // 10 points lost for size, 5 more for a vague commit would be needed to drop below 90.
         assertThat(large.apply("feature/PROJ-123-login")).isEqualTo("PASS 90.0 true");
         var pr = new Pr();
-        pr.files = List.of(new ChangedFile("src/A.java", 900, 0));
+        pr.files = List.of(new ChangedFile("src/Login.java", 900, 0));
         pr.commits = List.of(new Commit(SHA, "PROJ-123 wip", 1));
         var feature = run(pr.build());
         assertThat(feature.decision()).isEqualTo(Decision.CONDITIONAL);

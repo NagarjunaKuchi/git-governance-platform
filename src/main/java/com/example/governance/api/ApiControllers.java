@@ -1,6 +1,7 @@
 package com.example.governance.api;
 
 import com.example.governance.domain.Model.PrSnapshot;
+import com.example.governance.github.GitHubPullRequestReader;
 import com.example.governance.persistence.GovernanceStore;
 import com.example.governance.persistence.GovernanceStore.PolicyVersion;
 import com.example.governance.persistence.GovernanceStore.StoredEvaluation;
@@ -30,7 +31,10 @@ public class ApiControllers {
     private final GovernanceService service;
     private final GovernanceStore store;
 
-    public ApiControllers(GovernanceService service, GovernanceStore store) {
+    private final GitHubPullRequestReader github;
+
+    public ApiControllers(GovernanceService service, GovernanceStore store, GitHubPullRequestReader github) {
+        this.github = github;
         this.service = service;
         this.store = store;
     }
@@ -40,6 +44,14 @@ public class ApiControllers {
     @ResponseStatus(HttpStatus.CREATED)
     public GovernanceService.Recorded evaluate(@RequestBody PrSnapshot snapshot, Principal principal) {
         return service.evaluate(snapshot, principal.getName());
+    }
+
+    /** Read a pull request from GitHub and evaluate it. */
+    @PostMapping("/evaluations/github/{owner}/{repo}/{number}")
+    @ResponseStatus(HttpStatus.CREATED)
+    public GovernanceService.Recorded evaluatePullRequest(@PathVariable String owner, @PathVariable String repo,
+                                                          @PathVariable int number, Principal principal) {
+        return service.evaluate(github.read(owner, repo, number), principal.getName());
     }
 
     @GetMapping("/evaluations/{id}")
@@ -84,6 +96,11 @@ public class ApiControllers {
     @GetMapping("/policies/{owner}/{repo}")
     public List<PolicyVersion> repoHistory(@PathVariable String owner, @PathVariable String repo) {
         return store.policyHistory((owner + "/" + repo).toLowerCase(Locale.ROOT));
+    }
+
+    @ExceptionHandler(GitHubPullRequestReader.GitHubUnavailable.class)
+    ProblemDetail github(GitHubPullRequestReader.GitHubUnavailable e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

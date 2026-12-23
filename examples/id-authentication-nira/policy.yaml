@@ -1,0 +1,33 @@
+# Trial policy for NagarjunaKuchi/id-authentication-nira. Upload it as a whole document.
+weights:
+  BRANCHING: 10
+  TRACEABILITY: 15
+  PR_DESCRIPTION: 15
+  PR_SIZE: 10
+  COMMIT_HYGIENE: 10
+  REVIEW: 15
+  CI: 15
+  AI_GOVERNANCE: 10
+passScore: 90
+conditionalScore: 75
+aiMinConfidence: 0.80
+requireHumanWhenAiUnavailable: false
+branchPattern: '^(feature|bugfix|hotfix)/([A-Z][A-Z0-9]+-[0-9]+)-[a-z0-9]+(?:-[a-z0-9]+)*$'
+branchTypes:
+  feature: { maxAgeDays: 5, allowConditional: false }
+  bugfix:  { maxAgeDays: 3, allowConditional: false }
+  hotfix:  { maxAgeDays: 1, allowConditional: true }
+ticketProvider: GITHUB_ISSUES
+ticketStatuses:
+  GITHUB_ISSUES: [open]
+maxFiles: 10
+maxLines: 400
+sizeExclusions: ['**/generated/**', 'db_scripts/**', 'db_upgrade_scripts/**']
+requiredSections: [What, Why, Implementation, How to test, Acceptance criteria]
+minApprovals: 1
+# Add the Maven build here using its exact name from the PR's Checks tab, for example "caller / job".
+mandatoryChecks: [secret-scan]
+secretScanCheck: secret-scan
+ciAppSlug: github-actions
+nonOverridableRules: [ci.secret-scan, review.approval]
+llmMode: DISABLED

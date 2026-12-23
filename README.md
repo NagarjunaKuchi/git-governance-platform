@@ -13,7 +13,8 @@ auditable decision. Deterministic rules decide whether a pull request may merge.
 | GitHub webhook receiver (signature, dedupe, coalescing) | Done, tested. Jobs are queued; no worker consumes them yet |
 | LLM client with external / internal / disabled switch and secret redaction | Done, tested against a local fake server. Not yet called by evaluations |
 | Ticket lookup in Jira Cloud or GitHub Issues, chosen by policy | Done, tested against a local fake server, not yet against the real services |
-| Reading pull requests from GitHub, worker, check-run publishing | Not started |
+| Reading a pull request from GitHub on request | Done, tested against a local fake server, not yet against a real pull request |
+| Worker, check-run publishing | Not started |
 | AI prompts and structured output parsing | Not started |
 | CI workflows, rulesets, Dockerfile, Kubernetes, metrics, dashboards | Not started |
 
@@ -54,11 +55,14 @@ Terminate TLS in front of the service; it does not do so itself.
 | Method and path | Role | Purpose |
 |---|---|---|
 | `POST /api/v1/evaluations` | EVALUATOR | Evaluate a pull request snapshot and record it |
+| `POST /api/v1/evaluations/github/{owner}/{repo}/{number}` | EVALUATOR | Read the pull request from GitHub and evaluate it (needs `GITHUB_TOKEN`) |
 | `GET /api/v1/evaluations/{id}` | any client | Result, findings and override |
 | `POST /api/v1/evaluations/{id}/override` | OVERRIDER | Body `{"justification":"..."}`, at least 20 characters |
 | `POST /api/v1/policies/{owner}[/{repo}]` | POLICY_ADMIN | Body `{"yaml":"..."}`, creates a new version |
 | `GET /api/v1/policies/{owner}[/{repo}]` | any client | Version history |
 | `POST /webhooks/github` | HMAC signature | GitHub events |
+
+For a trial on a real repository see [`examples/id-authentication-nira`](examples/id-authentication-nira).
 
 Try the sample request. The result is `PENDING` with score 100, because nobody has approved it yet:
 

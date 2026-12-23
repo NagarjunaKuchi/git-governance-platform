@@ -177,6 +177,11 @@ class RulesAndScoringTest {
     }
 
     @Test
+    void examplePoliciesStayValid() throws java.io.IOException {
+        PolicyParser.parse(java.nio.file.Files.readString(java.nio.file.Path.of("examples/id-authentication-nira/policy.yaml")));
+    }
+
+    @Test
     void stricterLlmSettingWins() {
         assertThat(LlmMode.strictest(LlmMode.INTERNAL, LlmMode.EXTERNAL)).isEqualTo(LlmMode.INTERNAL);
         assertThat(LlmMode.strictest(LlmMode.EXTERNAL, LlmMode.DISABLED)).isEqualTo(LlmMode.DISABLED);

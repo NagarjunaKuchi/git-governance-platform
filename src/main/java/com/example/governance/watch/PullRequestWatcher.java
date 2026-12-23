@@ -63,6 +63,9 @@ public class PullRequestWatcher {
         this.store = store;
         this.clock = clock;
         this.aiReviews = aiReviews;
+        if (properties.repositories().isEmpty()) log.info("Not watching any repository");
+        else log.info("Watching {}, base branches {}", properties.repositories(),
+                properties.baseBranches().isEmpty() ? "all" : properties.baseBranches());
     }
 
     @Scheduled(fixedDelayString = "${governance.watch.interval:60s}", initialDelayString = "${governance.watch.initial-delay:10s}")
@@ -100,6 +103,9 @@ public class PullRequestWatcher {
                     github.setStatus(parts[0], parts[1], sha, worst.state().name(), properties.statusContext(),
                             worst.description());
                 published.put(key, worst);
+                log.info("Published {} for {} {} (commit {}): {}", checks.enabled() ? "check run" : "status",
+                        repository, open.stream().filter(p -> p.headSha().equals(sha)).map(p -> "#" + p.number()).toList(),
+                        sha.substring(0, Math.min(7, sha.length())), worst.description());
             } catch (RuntimeException e) {
                 log.warn("Could not publish the result for {}: {}", key, e.getMessage());
             }

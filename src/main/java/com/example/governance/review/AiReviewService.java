@@ -103,6 +103,7 @@ public class AiReviewService {
         if (running.putIfAbsent(key, true) == null) {
             executor.execute(() -> {
                 try {
+                    log.info("AI review of {} started", key);
                     run(owner, name, number, headSha, policy, model);
                 } catch (RuntimeException e) {
                     failures.merge(key, 1, Integer::sum);
@@ -148,6 +149,8 @@ public class AiReviewService {
             review = ReviewParser.parse(json, answer, diffs, model, skipped);
         }
         store.saveAiReview(owner + "/" + name, number, headSha, review);
+        log.info("AI review of {}/{}#{} finished: {} finding(s), {} discarded, {} file(s) skipped", owner, name, number,
+                review.findings().size(), review.discarded(), review.filesSkipped());
     }
 
     @PreDestroy

@@ -2,6 +2,8 @@ package com.example.governance.watch;
 
 import com.example.governance.domain.Model.*;
 import com.example.governance.persistence.GovernanceStore.OverrideRecord;
+import com.example.governance.review.AiReview;
+import com.example.governance.review.AiReviewService;
 import com.example.governance.service.GovernanceService.Recorded;
 import java.util.Comparator;
 import java.util.List;
@@ -54,6 +56,34 @@ final class CheckReport {
             out.append("\n**Passed:** ")
                     .append(passed.stream().map(f -> "`" + f.ruleId() + "`").distinct().collect(Collectors.joining(", ")))
                     .append('\n');
+        return out.toString();
+    }
+
+    static String ai(AiReviewService.Result result) {
+        if (result.state() == AiReviewService.State.OFF) return "";
+        var out = new StringBuilder("\n### AI review (advisory, does not affect the result)\n\n");
+        if (result.state() == AiReviewService.State.IN_PROGRESS)
+            return out.append("In progress. This report updates when it is ready.\n").toString();
+        if (result.state() == AiReviewService.State.UNAVAILABLE)
+            return out.append("Not available: the model did not give a usable answer. See the platform log.\n").toString();
+        AiReview review = result.review();
+        out.append("Model ").append(escape(review.model())).append(" reviewed ").append(review.filesReviewed())
+                .append(" file(s)");
+        if (review.filesSkipped() > 0) out.append(" and skipped ").append(review.filesSkipped());
+        out.append(". It can be wrong; check each point.\n\n");
+        if (!review.summary().isEmpty()) out.append(escape(review.summary())).append("\n\n");
+        if (review.findings().isEmpty()) {
+            out.append("No problems to report.\n");
+        } else {
+            out.append("| Severity | File | Code | Issue | Suggestion |\n|---|---|---|---|---|\n");
+            for (AiReview.Item i : review.findings())
+                out.append("| ").append(i.severity()).append(" | ").append(escape(i.file())).append(':').append(i.line()).append(" | ")
+                        .append(escape(i.quote())).append(" | ").append(escape(i.issue())).append(" | ")
+                        .append(escape(i.suggestion())).append(" |\n");
+        }
+        if (review.discarded() > 0)
+            out.append('\n').append(review.discarded())
+                    .append(" other point(s) were dropped because the quoted code could not be confirmed in the diff.\n");
         return out.toString();
     }
 

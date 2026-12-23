@@ -29,8 +29,9 @@ governance:
     api-token: ${JIRA_API_TOKEN:}
   llm:
     mode: ${LLM_MODE:DISABLED}                  # EXTERNAL | INTERNAL | DISABLED
-    timeout: 60s
-    max-retries: 1
+    timeout: ${LLM_TIMEOUT:60s}
+    max-retries: ${LLM_MAX_RETRIES:1}
+    max-diff-chars: ${LLM_MAX_DIFF_CHARS:12000}   # larger changes are reviewed in part
     external:
       base-url: ${LLM_EXTERNAL_BASE_URL:}
       api-key: ${LLM_EXTERNAL_API_KEY:}

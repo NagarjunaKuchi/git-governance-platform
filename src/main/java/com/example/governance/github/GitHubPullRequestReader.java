@@ -59,6 +59,20 @@ public class GitHubPullRequestReader {
 
     public record OpenPullRequest(int number, String headSha, String baseBranch, String updatedAt) {}
 
+    /** patch is null for binary and very large files. */
+    public record FilePatch(String path, String patch) {}
+
+    /** The changed files with their diffs, for review only; they are not stored. */
+    public List<FilePatch> diff(String owner, String name, int number, String headSha) {
+        requireRepository(owner, name);
+        String path = "/repos/" + owner + "/" + name + "/pulls/" + number;
+        var files = list(path + "/files", null).stream()
+                .map(f -> new FilePatch(text(f.path("filename")), f.path("patch").asString(null))).toList();
+        if (!headSha.equals(get(path).path("head").path("sha").asString("")))
+            throw new GitHubUnavailable("The pull request changed while it was being read");
+        return files;
+    }
+
     public List<OpenPullRequest> openPullRequests(String owner, String name) {
         requireRepository(owner, name);
         return list("/repos/" + owner + "/" + name + "/pulls", null, "state=open&").stream()

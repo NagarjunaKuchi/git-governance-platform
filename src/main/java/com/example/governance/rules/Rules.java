@@ -159,7 +159,7 @@ public final class Rules {
                         "Fill in the PR template; acceptance criteria need a checklist"));
     }
 
-    private static boolean excluded(String path, List<PathMatcher> matchers) {
+    public static boolean excluded(String path, List<PathMatcher> matchers) {
         // "**/x" must also match x at the repository root.
         return matchers.stream().anyMatch(m -> m.matches(Path.of(path)) || m.matches(Path.of("_root", path)));
     }

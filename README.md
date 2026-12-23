@@ -90,6 +90,31 @@ request's **Checks** tab (not the Actions tab).
 7. In the ruleset, remove the required check `governance` and add it again with your App as its source. Then only
    your App can satisfy it.
 
+## AI review
+
+With a GitHub App configured, each pull request commit is also reviewed by the LLM, in the background and one at a
+time. The findings appear under **AI review** in the `governance` check run. They are **advisory**: they never change
+the score or the result.
+
+- It runs only when both the service (`LLM_MODE`) and the repository policy (`llmMode`) allow it; the stricter wins.
+- A finding is kept only if the code it quotes is in an added line of the diff. This does not prove the finding right.
+- Files are reviewed whole, up to `LLM_MAX_DIFF_CHARS` in total; generated files (`sizeExclusions`) are skipped.
+- Secrets are redacted by pattern before sending, which will not catch every secret.
+
+The default model is `qwen2.5-coder:7b`. In a trial with planted bugs (SQL injection, division by zero) it found
+them; `qwen2.5-coder:3b` mostly returned nothing, so an empty result from a small model means little. Loaded with an
+8192-token context, 7B took about 5.6 GB of memory, and one small change took 2 to 3 minutes on 2 CPU cores. This was
+a handful of samples, not a benchmark. With Docker Compose:
+
+```bash
+docker compose up -d ollama
+docker compose run --rm ollama-pull
+docker compose up -d --build --no-deps app
+```
+
+To use a model on another machine, set `LLM_INTERNAL_BASE_URL=http://<host>:11434/v1`. Ollama has no login, so allow
+only this server through that machine's firewall.
+
 ## Build and test
 
 ```bash

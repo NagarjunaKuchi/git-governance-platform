@@ -1,5 +1,6 @@
 package com.example.governance.persistence;
 
+import com.example.governance.review.AiReview;
 import com.example.governance.domain.Model.Evaluation;
 import com.example.governance.domain.Model.PrSnapshot;
 import com.example.governance.policy.PolicyParser;
@@ -115,6 +116,24 @@ public class GovernanceStore {
                 .params(evaluationId, approver, justification).update();
         audit(approver, "evaluation.overridden", "evaluation:" + evaluationId, Map.of("justification", justification));
         return overrideFor(evaluationId).orElseThrow();
+    }
+
+    public Optional<AiReview> aiReview(String repository, int prNumber, String headSha, String model) {
+        return jdbc.sql("select result from ai_review where repository = ? and pr_number = ? and head_sha = ? and model = ?")
+                .params(repository, prNumber, headSha, model)
+                .query((rs, n) -> json.readValue(rs.getString("result"), AiReview.class)).optional();
+    }
+
+    @Transactional
+    public void saveAiReview(String repository, int prNumber, String headSha, AiReview review) {
+        jdbc.sql("""
+                insert into ai_review(repository, pr_number, head_sha, model, result) values (?, ?, ?, ?, ?::jsonb)
+                on conflict (repository, pr_number, head_sha, model) do nothing
+                """)
+                .params(repository, prNumber, headSha, review.model(), json.writeValueAsString(review)).update();
+        audit("ai-review", "ai.reviewed", repository + "#" + prNumber,
+                Map.of("headSha", headSha, "model", review.model(), "findings", review.findings().size(),
+                        "discarded", review.discarded()));
     }
 
     public void audit(String actor, String action, String subject, Map<String, ?> details) {

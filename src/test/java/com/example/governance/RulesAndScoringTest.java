@@ -132,16 +132,21 @@ class RulesAndScoringTest {
             var result = run(pr.build());
             return result.decision() + " " + result.score() + " " + result.checkSucceeds();
         };
-        // 10 points lost for size, 5 more for a vague commit would be needed to drop below 90.
-        assertThat(large.apply("feature/PROJ-123-login")).isEqualTo("PASS 90.0 true");
-        var pr = new Pr();
-        pr.files = List.of(new ChangedFile("src/Login.java", 900, 0));
-        pr.commits = List.of(new Commit(SHA, "PROJ-123 wip", 1));
-        var feature = run(pr.build());
-        assertThat(feature.decision()).isEqualTo(Decision.CONDITIONAL);
-        assertThat(feature.checkSucceeds()).isFalse();
-        pr.branch = "hotfix/PROJ-123-login";
-        assertThat(run(pr.build()).checkSucceeds()).isTrue();
+        assertThat(large.apply("feature/PROJ-123-login")).isEqualTo("FAIL 90.0 false");
+    }
+
+    @Test
+    void theFormerWarningsNowBlock() {
+        var noDocument = new Pr();
+        noDocument.strategyDocumentPresent = false;
+        assertThat(failedRules(run(noDocument.build()))).containsExactly("branch.strategy-doc");
+        var merges = new Pr();
+        merges.protection = new Protection(true, true, true, false);
+        assertThat(failedRules(run(merges.build()))).containsExactly("commit.squash");
+        assertThat(run(merges.build()).decision()).isEqualTo(Decision.FAIL);
+        var noEvidence = new Pr();
+        noEvidence.body = Fixtures.BODY.replace("Test output attached.", "");
+        assertThat(failedRules(run(noEvidence.build()))).containsExactly("description.sections");
     }
 
     @Test
@@ -206,5 +211,12 @@ class RulesAndScoringTest {
     void redactorMasksCommonSecrets() {
         String out = SecretRedactor.redact("password = \"hunter2 x\"\nkey AKIAABCDEFGHIJKLMNOP\njdbc://u:pw123@db\nint count = 1;");
         assertThat(out).doesNotContain("hunter2", "AKIAABCDEFGHIJKLMNOP", "pw123").contains("int count = 1;");
+    }
+
+    @Test
+    void aWeekendIsNotCountedTowardsTheReviewDay() {
+        var friday = java.time.Instant.parse("2026-12-18T12:00:00Z");
+        assertThat(com.example.governance.rules.Rules.overOneWorkingDay(friday, friday.plusSeconds(3 * 86400))).isFalse();
+        assertThat(com.example.governance.rules.Rules.overOneWorkingDay(friday, friday.plusSeconds(3 * 86400 + 7200))).isTrue();
     }
 }

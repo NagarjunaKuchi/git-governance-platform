@@ -8,10 +8,13 @@
 <!-- How did you do it? -->
 
 ## How to test
-<!-- Steps and evidence. Never paste resident data, biometrics, tokens or production logs. -->
+<!-- Steps. -->
 
 ## Acceptance criteria
 - [ ] 
+
+## Evidence
+<!-- Screenshots, logs or recordings. Never paste resident data, biometrics, tokens or production logs. -->
 
 ## AI assistance
 <!-- Tick exactly one -->

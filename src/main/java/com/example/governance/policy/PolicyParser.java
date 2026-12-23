@@ -8,6 +8,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
 public final class PolicyParser {
@@ -22,7 +24,10 @@ public final class PolicyParser {
     /** Rejects typos and missing keys so a policy never silently weakens. */
     public static Policy parse(String yaml) {
         try {
-            Policy policy = MAPPER.readValue(yaml, Policy.class);
+            // reviewers is optional, so that policies stored before it existed still load.
+            JsonNode tree = MAPPER.readTree(yaml);
+            if (tree instanceof ObjectNode object && !object.has("reviewers")) object.putArray("reviewers");
+            Policy policy = MAPPER.treeToValue(tree, Policy.class);
             if (policy == null) throw new IllegalArgumentException("policy is empty");
             return policy;
         } catch (JacksonException e) {

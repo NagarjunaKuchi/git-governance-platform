@@ -301,6 +301,7 @@ class ApplicationIT {
         fakeGitHub.put(repo + "/commits/" + SHA + "/check-runs", "{\"check_runs\":[" + checks + "]}");
         fakeGitHub.put(repo + "/rules/branches/main", "[{\"type\":\"pull_request\"},{\"type\":\"required_status_checks\"}]");
         fakeGitHub.put("/graphql", threads(true));
+        fakeGitHub.put(repo + "/contents/docs/BRANCHING.md", "{}");
     }
 
     private static String threads(boolean resolved) {
@@ -346,16 +347,17 @@ class ApplicationIT {
         openPullRequest("t1");
         statuses.clear();
         watcher.poll();
-        assertThat(statuses).hasSize(1);
-        assertThat(statuses.getLast()).contains("/repos/acme/web/statuses/" + SHA).contains("\"state\":\"success\"")
-                .contains("\"context\":\"governance\"");
+        assertThat(statuses).hasSize(2);
+        assertThat(statuses).allMatch(s -> s.contains("/repos/acme/web/statuses/" + SHA) && s.contains("\"state\":\"success\""));
+        assertThat(statuses.get(0)).contains("\"context\":\"governance-pre-review\"");
+        assertThat(statuses.get(1)).contains("\"context\":\"governance-review\"");
 
         // Nothing changed: no new status and no new audit row, even when the pull request is read again.
         int rows = evaluationsOfWeb();
         watcher.poll();
         openPullRequest("t2");
         watcher.poll();
-        assertThat(statuses).hasSize(1);
+        assertThat(statuses).hasSize(2);
         assertThat(evaluationsOfWeb()).isEqualTo(rows);
 
         fakeGitHub.put("/graphql", threads(false));
@@ -415,8 +417,8 @@ class ApplicationIT {
 
             assertThat(statuses).isEmpty();
             var runs = calls.stream().filter(c -> c.contains("/check-runs ")).toList();
-            assertThat(runs).hasSize(1);
-            assertThat(runs.getFirst()).startsWith("/repos/acme/web/check-runs ").contains("\"name\":\"governance\"")
+            assertThat(runs).hasSize(2);
+            assertThat(runs.getFirst()).startsWith("/repos/acme/web/check-runs ").contains("\"name\":\"governance-pre-review\"")
                     .contains(SHA).contains("\"conclusion\":\"").contains("### Score");
             assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens") && c.contains("checks"));
         } finally {

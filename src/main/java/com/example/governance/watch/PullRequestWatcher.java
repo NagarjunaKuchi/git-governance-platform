@@ -1,7 +1,10 @@
 package com.example.governance.watch;
 
 import com.example.governance.domain.Model.Decision;
+import com.example.governance.domain.Model.Criterion;
 import com.example.governance.domain.Model.Evaluation;
+import com.example.governance.domain.Model.Finding;
+import com.example.governance.domain.Model.PrSnapshot;
 import com.example.governance.domain.Model.Status;
 import com.example.governance.github.GitHubChecks;
 import com.example.governance.github.GitHubPullRequestReader;
@@ -9,6 +12,8 @@ import com.example.governance.github.GitHubPullRequestReader.OpenPullRequest;
 import com.example.governance.persistence.GovernanceStore;
 import com.example.governance.persistence.GovernanceStore.OverrideRecord;
 import com.example.governance.review.AiReviewService;
+import com.example.governance.rules.Rules;
+import com.example.governance.scoring.Aggregator;
 import com.example.governance.service.GovernanceService;
 import java.time.Clock;
 import java.time.Instant;
@@ -17,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -39,8 +45,11 @@ public class PullRequestWatcher {
 
     record Outcome(State state, String description, String title, String report) {}
 
+    /** The two gates: the automatic checks, then the human review. */
+    record Gates(Outcome preReview, Outcome review) {}
+
     /** evaluationId is null when the last read failed, so that the next poll tries again. */
-    private record Seen(String fingerprint, Instant readAt, Long evaluationId, Outcome outcome,
+    private record Seen(String fingerprint, Instant readAt, Long evaluationId, Gates gates,
                         Evaluation result, String policySource) {}
 
     private final WatchProperties properties;
@@ -52,6 +61,7 @@ public class PullRequestWatcher {
     private final AiReviewService aiReviews;
     private final Map<String, Seen> seen = new HashMap<>();
     private final Map<String, Outcome> published = new HashMap<>();
+    private final ReviewerRequester reviewers;
 
     public PullRequestWatcher(WatchProperties properties, GitHubPullRequestReader github, GitHubChecks checks,
                               GovernanceService service, GovernanceStore store, Clock clock,
@@ -63,6 +73,7 @@ public class PullRequestWatcher {
         this.store = store;
         this.clock = clock;
         this.aiReviews = aiReviews;
+        this.reviewers = new ReviewerRequester(github, checks, service);
         if (properties.repositories().isEmpty()) log.info("Not watching any repository");
         else log.info("Watching {}, base branches {}", properties.repositories(),
                 properties.baseBranches().isEmpty() ? "all" : properties.baseBranches());
@@ -86,35 +97,47 @@ public class PullRequestWatcher {
                 .toList();
 
         // A result belongs to a commit, so pull requests sharing a head commit share the worst result.
-        var bySha = new LinkedHashMap<String, List<Outcome>>();
-        for (var pr : open)
+        var bySha = new LinkedHashMap<String, List<Gates>>();
+        for (var pr : open) {
+            Gates gates = gates(repository, parts, pr);
+            if (gates.preReview().state() == State.success && gates.review().state() == State.pending)
+                reviewers.request(repository, pr);
             bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>())
-                    .add(withAiReview(parts, pr, outcome(repository, parts, pr)));
+                    .add(new Gates(withAiReview(parts, pr, gates.preReview()), gates.review()));
+        }
 
-        bySha.forEach((sha, outcomes) -> {
-            Outcome worst = outcomes.stream().max((a, b) -> a.state().compareTo(b.state())).orElseThrow();
-            String key = repository + "@" + sha;
-            if (worst.equals(published.get(key))) return;
-            try {
-                if (checks.enabled())
-                    checks.publish(parts[0], parts[1], sha, properties.statusContext(), worst.state().name(),
-                            worst.title(), worst.report());
-                else
-                    github.setStatus(parts[0], parts[1], sha, worst.state().name(), properties.statusContext(),
-                            worst.description());
-                published.put(key, worst);
-                log.info("Published {} for {} {} (commit {}): {}", checks.enabled() ? "check run" : "status",
-                        repository, open.stream().filter(p -> p.headSha().equals(sha)).map(p -> "#" + p.number()).toList(),
-                        sha.substring(0, Math.min(7, sha.length())), worst.description());
-            } catch (RuntimeException e) {
-                log.warn("Could not publish the result for {}: {}", key, e.getMessage());
-            }
+        bySha.forEach((sha, gates) -> {
+            var numbers = open.stream().filter(p -> p.headSha().equals(sha)).map(p -> "#" + p.number()).toList();
+            publish(repository, parts, sha, numbers, "pre-review", worst(gates.stream().map(Gates::preReview)));
+            publish(repository, parts, sha, numbers, "review", worst(gates.stream().map(Gates::review)));
         });
 
         var numbers = open.stream().map(p -> repository + "#" + p.number()).toList();
         seen.keySet().removeIf(k -> k.startsWith(repository + "#") && !numbers.contains(k));
         published.keySet().removeIf(k -> k.startsWith(repository + "@")
-                && !bySha.containsKey(k.substring(k.indexOf('@') + 1)));
+                && !bySha.containsKey(k.substring(k.indexOf('@') + 1, k.indexOf(' '))));
+    }
+
+    private static Outcome worst(Stream<Outcome> outcomes) {
+        return outcomes.max((a, b) -> a.state().compareTo(b.state())).orElseThrow();
+    }
+
+    private void publish(String repository, String[] parts, String sha, List<String> numbers, String gate,
+                         Outcome outcome) {
+        String name = properties.statusContext() + "-" + gate;
+        String key = repository + "@" + sha + " " + name;
+        if (outcome.equals(published.get(key))) return;
+        try {
+            if (checks.enabled())
+                checks.publish(parts[0], parts[1], sha, name, outcome.state().name(), outcome.title(), outcome.report());
+            else
+                github.setStatus(parts[0], parts[1], sha, outcome.state().name(), name, outcome.description());
+            published.put(key, outcome);
+            log.info("Published {} for {} {} (commit {}): {}", name, repository, numbers,
+                    sha.substring(0, Math.min(7, sha.length())), outcome.description());
+        } catch (RuntimeException e) {
+            log.warn("Could not publish {} for {}@{}: {}", name, repository, sha, e.getMessage());
+        }
     }
 
     /** Only a check run has room for the review. A problem here never holds back the result. */
@@ -129,7 +152,7 @@ public class PullRequestWatcher {
         }
     }
 
-    private Outcome outcome(String repository, String[] parts, OpenPullRequest pr) {
+    private Gates gates(String repository, String[] parts, OpenPullRequest pr) {
         String key = repository + "#" + pr.number();
         String fingerprint = pr.headSha() + " " + pr.baseBranch() + " " + pr.updatedAt();
         Seen last = seen.get(key);
@@ -139,49 +162,78 @@ public class PullRequestWatcher {
             var override = store.overrideFor(last.evaluationId()).orElse(null);
             if (override != null) return overridden(pr.number(),
                     new GovernanceService.Recorded(last.evaluationId(), last.result(), last.policySource()), override);
-            if (last.outcome().state() != State.pending && now.isBefore(last.readAt().plus(properties.recheckAfter())))
-                return last.outcome();
+            boolean settled = last.gates().preReview().state() != State.pending
+                    && last.gates().review().state() != State.pending;
+            if (settled && now.isBefore(last.readAt().plus(properties.recheckAfter()))) return last.gates();
         }
         try {
-            var recorded = service.evaluateIfChanged(github.read(parts[0], parts[1], pr.number()), "watcher");
+            var snapshot = github.read(parts[0], parts[1], pr.number());
+            var recorded = service.evaluateIfChanged(snapshot, "watcher");
             var override = store.overrideFor(recorded.evaluationId()).orElse(null);
-            Outcome evaluated = describe(pr.number(), recorded);
-            Outcome outcome = override != null ? overridden(pr.number(), recorded, override) : evaluated;
+            Gates evaluated = describe(pr.number(), recorded, snapshot);
             seen.put(key, new Seen(fingerprint, now, recorded.evaluationId(), evaluated,
                     recorded.evaluation(), recorded.policySource()));
-            return outcome;
+            return override != null ? overridden(pr.number(), recorded, override) : evaluated;
         } catch (RuntimeException e) {
             log.warn("Could not evaluate {}: {}", key, e.getMessage());
             // Never leave an earlier success standing for a pull request that could not be checked.
             String message = "Could not evaluate; see the platform log";
             var outcome = new Outcome(State.pending, message, "Could not evaluate",
                     "The platform could not evaluate #" + pr.number() + ". See the platform log. It will try again.");
-            seen.put(key, new Seen(fingerprint, now, null, outcome, null, null));
-            return outcome;
+            var gates = new Gates(outcome, outcome);
+            seen.put(key, new Seen(fingerprint, now, null, gates, null, null));
+            return gates;
         }
     }
 
-    private static Outcome overridden(int number, GovernanceService.Recorded recorded, OverrideRecord override) {
+    private static Gates overridden(int number, GovernanceService.Recorded recorded, OverrideRecord override) {
         String text = shorten("Overridden by " + override.approver());
-        return new Outcome(State.success, text, text, CheckReport.of(number, recorded, override));
+        var outcome = new Outcome(State.success, text, text, CheckReport.of(number, recorded, override));
+        return new Gates(outcome, outcome);
     }
 
-    private static Outcome describe(int number, GovernanceService.Recorded recorded) {
+    /**
+     * The first gate is the decision the policy gives with the review rules left out. The second needs that gate, the
+     * review rules and the overall decision.
+     */
+    private Gates describe(int number, GovernanceService.Recorded recorded, PrSnapshot snapshot) {
         var result = recorded.evaluation();
-        State state = result.checkSucceeds() ? State.success
-                : result.decision() == Decision.PENDING ? State.pending : State.failure;
-        var blocking = result.findings().stream()
-                .filter(f -> f.gate() && (f.status() == Status.FAIL || f.status() == Status.PENDING))
-                .map(f -> f.ruleId()).toList();
-        String text = result.decision() + " " + Math.round(result.score()) + "/100"
-                + (blocking.isEmpty() || state == State.success ? "" : ": " + String.join(", ", blocking))
-                + " (evaluation " + recorded.evaluationId() + ")";
-        // The evaluation id goes first when the rule list is too long to keep it at the end.
-        if (text.length() > 140)
-            text = result.decision() + " " + Math.round(result.score()) + "/100 (evaluation " + recorded.evaluationId()
-                    + "): " + String.join(", ", blocking);
-        return new Outcome(state, shorten(text), result.decision() + " " + Math.round(result.score()) + "/100",
+        var policy = service.resolvePolicy(snapshot.repository()).policy();
+        var automatic = result.findings().stream().filter(f -> f.criterion() != Criterion.REVIEW).toList();
+        var first = Aggregator.aggregate(automatic, policy, Rules.branchType(snapshot, policy).orElse(null),
+                snapshot.protection().available());
+        State preState = first.checkSucceeds() ? State.success
+                : first.decision() == Decision.PENDING ? State.pending : State.failure;
+        String preTitle = first.decision() + " " + Math.round(first.score()) + "/100";
+        var preReview = outcome(preState, preTitle, blocking(automatic), recorded, preTitle,
                 CheckReport.of(number, recorded, null));
+
+        var review = result.findings().stream().filter(f -> f.criterion() == Criterion.REVIEW).toList();
+        State reviewState = review.stream().anyMatch(f -> f.gate() && f.status() == Status.FAIL) ? State.failure
+                : preState != State.success || review.stream().anyMatch(f -> f.gate() && f.status() == Status.PENDING)
+                ? State.pending : result.checkSucceeds() ? State.success : State.failure;
+        String reviewTitle = switch (reviewState) {
+            case success -> "Review passed";
+            case failure -> "Review not passed";
+            case pending -> preState == State.success ? "Waiting for review" : "Waiting for pre-review checks";
+        };
+        return new Gates(preReview, outcome(reviewState, reviewTitle, blocking(review), recorded, reviewTitle,
+                CheckReport.review(number, recorded, preState == State.success)));
+    }
+
+    private static List<String> blocking(List<Finding> findings) {
+        return findings.stream().filter(f -> f.gate() && (f.status() == Status.FAIL || f.status() == Status.PENDING))
+                .map(Finding::ruleId).toList();
+    }
+
+    private static Outcome outcome(State state, String text, List<String> blocking,
+                                   GovernanceService.Recorded recorded, String title, String report) {
+        String id = " (evaluation " + recorded.evaluationId() + ")";
+        String rules = blocking.isEmpty() || state == State.success ? "" : ": " + String.join(", ", blocking);
+        String description = text + rules + id;
+        // The evaluation id goes first when the rule list is too long to keep it at the end.
+        if (description.length() > 140) description = text + id + rules;
+        return new Outcome(state, shorten(description), title, report);
     }
 
     /** GitHub limits a status description to 140 characters. */

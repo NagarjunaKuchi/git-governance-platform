@@ -23,8 +23,10 @@ ticketStatuses:
 maxFiles: 10
 maxLines: 400
 sizeExclusions: ['**/generated/**', 'db_scripts/**', 'db_upgrade_scripts/**']
-requiredSections: [What, Why, Implementation, How to test, Acceptance criteria]
+requiredSections: [What, Why, Implementation, How to test, Acceptance criteria, Evidence]
 minApprovals: 1
+# Replace with your reviewers. Each needs access to the repository; the PR author is never picked.
+reviewers: [Nagarjunakuchi88]
 # Add the Maven build here using its exact name from the PR's Checks tab, for example "caller / job".
 mandatoryChecks: [secret-scan]
 secretScanCheck: secret-scan

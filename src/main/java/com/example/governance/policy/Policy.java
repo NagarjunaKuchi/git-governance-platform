@@ -27,7 +27,8 @@ public record Policy(
         String secretScanCheck,
         String ciAppSlug,
         List<String> nonOverridableRules,
-        LlmMode llmMode) {
+        LlmMode llmMode,
+        List<String> reviewers) {
 
     public record BranchType(int maxAgeDays, boolean allowConditional) {}
 
@@ -49,6 +50,8 @@ public record Policy(
         check(mandatoryChecks != null && !mandatoryChecks.isEmpty(), "mandatoryChecks is required");
         check(secretScanCheck != null && mandatoryChecks.contains(secretScanCheck), "secretScanCheck must be one of mandatoryChecks");
         check(ciAppSlug != null && llmMode != null, "ciAppSlug and llmMode are required");
+        reviewers = reviewers == null ? List.of() : List.copyOf(reviewers);
+        check(reviewers.stream().allMatch(r -> r.matches("[A-Za-z0-9-]{1,39}")), "reviewers must be GitHub user names");
         weights = new EnumMap<>(weights);
         sizeExclusions = sizeExclusions == null ? List.of() : List.copyOf(sizeExclusions);
         nonOverridableRules = nonOverridableRules == null ? List.of() : List.copyOf(nonOverridableRules);

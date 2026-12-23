@@ -47,8 +47,15 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 ## Publish results on pull requests
 
-The platform can poll GitHub and set a commit status named `governance` on each open pull request. It makes
-outgoing connections only, so GitHub does not need to reach your server.
+The platform can poll GitHub and publish two checks on each open pull request. It makes outgoing connections only,
+so GitHub does not need to reach your server.
+
+| Check | Passes when |
+|---|---|
+| `governance-pre-review` | the automatic rules pass: branching, traceability, description and evidence, size, commit hygiene, CI, AI disclosure |
+| `governance-review` | pre-review passes, someone other than the author approved the latest commit, and blocking conversations are resolved |
+
+A review that takes more than one working day (24 weekday hours, UTC, holidays not known) is reported but does not block.
 
 In `.env` (or the environment):
 
@@ -58,24 +65,25 @@ WATCH_REPOSITORIES=owner/name         # comma separated
 WATCH_BASE_BRANCHES=main              # optional; empty means every open pull request
 ```
 
-Restart the app. To block merging, add `governance` to the required status checks in the repository's ruleset.
-GitHub may offer the name only after it has been posted once.
+Restart the app. To block merging, add both checks to the required status checks in the repository's ruleset.
+GitHub may offer the names only after they have been posted once.
 
 - A pull request is read when it changes, on every poll while `PENDING`, and otherwise every 5 minutes. So a re-run
   check or a resolved conversation can take up to 5 minutes to show, and an edit up to one poll interval.
 - Each read costs about a dozen API requests against the token's hourly limit. Raise `WATCH_INTERVAL` if many
   pull requests stay open.
-- An override made through the API turns the status green on the next poll. A later change to the result needs a new one.
+- An override made through the API turns both checks green on the next poll. A later change to the result needs a new one.
 - Run one instance only.
 
 ### Check runs with a full report
 
-A commit status holds only one short line. With a GitHub App, the platform publishes a check run named
-`governance` instead, with each failed rule, the reason, how to fix it and the score. It appears in the pull
+A commit status holds only one short line. With a GitHub App, the platform publishes check runs under the same names
+instead, with each failed rule, the reason, how to fix it and the score. It appears in the pull
 request's **Checks** tab (not the Actions tab).
 
 1. GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App**. Give it a unique name and any
-   homepage URL. Untick **Webhook → Active**. Under **Repository permissions** set **Checks: Read and write**.
+   homepage URL. Untick **Webhook → Active**. Under **Repository permissions** set **Checks: Read and write**, and
+   **Pull requests: Read and write** if it should request reviewers.
 2. Create it, note the **App ID**, and **Generate a private key**. A `.pem` file downloads.
 3. **Install App** on your account, for the watched repositories only.
 4. On the server, in `.env`:
@@ -87,13 +95,20 @@ request's **Checks** tab (not the Actions tab).
 5. Restart the app.
 6. A commit status posted earlier stays on its commit. Push a new commit to open pull requests, so that an old
    status does not sit next to the check run.
-7. In the ruleset, remove the required check `governance` and add it again with your App as its source. Then only
-   your App can satisfy it.
+7. In the ruleset, require `governance-pre-review` and `governance-review` with your App as their source. Then only
+   your App can satisfy them.
+
+### Reviewer request
+
+List GitHub user names under `reviewers` in the policy. When pre-review passes and the review is still waiting, the
+App asks one of them, taking turns by pull request number and never picking the author. Whoever reviewed an earlier
+commit is asked again. Nothing is requested for drafts, or while a reviewer is already asked. An empty list turns this
+off. GitHub accepts only users with access to the repository. You can change the reviewer on the pull request.
 
 ## AI review
 
 With a GitHub App configured, each pull request commit is also reviewed by the LLM, in the background and one at a
-time. The findings appear under **AI review** in the `governance` check run. They are **advisory**: they never change
+time. The findings appear under **AI review** in the `governance-pre-review` check run. They are **advisory**: they never change
 the score or the result.
 
 - It runs only when both the service (`LLM_MODE`) and the repository policy (`llmMode`) allow it; the stricter wins.

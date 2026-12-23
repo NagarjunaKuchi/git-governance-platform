@@ -10,7 +10,9 @@ import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.time.Duration;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.stream.Collectors;
 import java.util.Locale;
 import java.util.Set;
@@ -45,7 +47,7 @@ public final class Rules {
         description(pr, policy, out);
         size(pr, policy, out);
         commits(pr, ticket, out);
-        review(pr, policy, out);
+        review(pr, policy, now, out);
         ci(pr, policy, out);
         aiDisclosure(pr, out);
         return out;
@@ -70,13 +72,13 @@ public final class Rules {
             out.add(pass(BRANCHING, "branch.name", "Branch name is valid"));
             int maxDays = policy.branchTypes().get(type).maxAgeDays();
             if (pr.branchCreatedAt() != null && Duration.between(pr.branchCreatedAt(), now).compareTo(Duration.ofDays(maxDays)) > 0) {
-                out.add(advisory(BRANCHING, "branch.age", 0.25, "Branch is older than " + maxDays + " days",
-                        "Merge or split the work"));
+                out.add(fail(BRANCHING, "branch.age", 0.25, true, "Branch is older than " + maxDays + " days",
+                        pr.headBranch(), "Start a fresh branch and merge sooner, or split the work"));
             }
         }
         if (!pr.strategyDocumentPresent()) {
-            out.add(advisory(BRANCHING, "branch.strategy-doc", 0.25, "No branching strategy document found",
-                    "Add docs/BRANCHING.md"));
+            out.add(fail(BRANCHING, "branch.strategy-doc", 0.25, true, "No branching strategy document found",
+                    pr.baseBranch(), "Add docs/BRANCHING.md to the target branch"));
         }
         Protection p = pr.protection();
         if (!p.available()) {
@@ -179,7 +181,7 @@ public final class Rules {
             out.add(pass(PR_SIZE, "size.limit", evidence));
         } else {
             boolean twice = files.size() > 2L * policy.maxFiles() || lines > 2L * policy.maxLines();
-            out.add(fail(PR_SIZE, "size.limit", twice ? 1 : 0.5, false, "PR is larger than the target", evidence,
+            out.add(fail(PR_SIZE, "size.limit", twice ? 1 : 0.5, true, "PR is larger than the target", evidence,
                     "Split it into smaller PRs"));
         }
     }
@@ -236,10 +238,11 @@ public final class Rules {
                     "Say what changed and why"));
         }
         Boolean squash = pr.protection().squashOnly();
-        if (!Boolean.TRUE.equals(squash)) {
-            out.add(advisory(COMMIT_HYGIENE, "commit.squash", 0.25,
-                    squash == null ? "Merge settings could not be read" : "Repository allows merge methods other than squash",
-                    "Allow squash merging only"));
+        if (squash == null) {
+            out.add(pending(COMMIT_HYGIENE, "commit.squash", "Merge settings could not be read"));
+        } else if (!squash) {
+            out.add(fail(COMMIT_HYGIENE, "commit.squash", 0.25, true, "Merge methods other than squash are allowed",
+                    pr.baseBranch(), "Allow squash merging only, in the ruleset or the repository settings"));
         }
     }
 
@@ -247,7 +250,17 @@ public final class Rules {
         return !t.firstComment().strip().matches("(?is)^(nit|optional|suggestion)\\b.*");
     }
 
-    private static void review(PrSnapshot pr, Policy policy, List<Finding> out) {
+    /** 24 hours of Monday to Friday, in UTC. Public holidays are not known. */
+    public static boolean overOneWorkingDay(Instant from, Instant to) {
+        long hours = 0;
+        for (Instant t = from.plus(Duration.ofHours(1)); !t.isAfter(to) && hours <= 24; t = t.plus(Duration.ofHours(1))) {
+            var day = t.atZone(ZoneOffset.UTC).getDayOfWeek();
+            if (day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY) hours++;
+        }
+        return hours > 24;
+    }
+
+    private static void review(PrSnapshot pr, Policy policy, Instant now, List<Finding> out) {
         // Latest decisive review per human who is not the author. A plain comment does not change their verdict.
         var latest = new HashMap<String, Review>();
         pr.reviews().stream()
@@ -270,9 +283,9 @@ public final class Rules {
             out.add(fail(REVIEW, "review.threads", 0.5, true, "Unresolved blocking conversations", open + " open",
                     "Resolve them; prefix optional comments with nit: or suggestion:"));
         }
-        if (approvals == 0 && pr.readyForReviewAt() != null && latest.isEmpty()) {
-            out.add(advisory(REVIEW, "review.turnaround", 0, "Not scored: review target is one working day",
-                    "Check the age of this PR with the reviewer"));
+        if (latest.isEmpty() && pr.readyForReviewAt() != null && overOneWorkingDay(pr.readyForReviewAt(), now)) {
+            out.add(advisory(REVIEW, "review.turnaround", 0, "No review after more than one working day",
+                    "Remind the reviewer"));
         }
     }
 

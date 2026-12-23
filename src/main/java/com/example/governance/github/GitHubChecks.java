@@ -31,7 +31,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Publishes check runs as a GitHub App, which GitHub requires for check runs. Off unless an app id is set.
- * The App needs one repository permission: Checks, read and write. No webhook is needed.
+ * The App needs the repository permission Checks, read and write, and to request reviewers also Pull requests, read
+ * and write. No webhook is needed.
  */
 @Component
 public class GitHubChecks {
@@ -84,16 +85,26 @@ public class GitHubChecks {
         body.put("output", Map.of("title", title, "summary",
                 summary.length() <= MAX_SUMMARY ? summary : summary.substring(0, MAX_SUMMARY - 3) + "..."));
         String full = owner + "/" + repo;
-        var response = send(request("/repos/" + full + "/check-runs", token(owner, repo))
+        var response = send(request("/repos/" + full + "/check-runs", token(owner, repo, "checks"))
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))));
-        if (response.statusCode() == 401) tokens.remove(full);
+        if (response.statusCode() == 401) tokens.remove(full + " checks");
         require(response, 201);
     }
 
-    /** An installation token limited to this repository and to checks. GitHub expires it after an hour. */
-    private String token(String owner, String repo) {
+    public void requestReviewer(String owner, String repo, int number, String login) {
         String full = owner + "/" + repo;
-        Token cached = tokens.get(full);
+        var response = send(request("/repos/" + full + "/pulls/" + number + "/requested_reviewers",
+                token(owner, repo, "pull_requests"))
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("reviewers", List.of(login))))));
+        if (response.statusCode() == 401) tokens.remove(full + " pull_requests");
+        require(response, 201);
+    }
+
+    /** An installation token limited to this repository and one permission. GitHub expires it after an hour. */
+    private String token(String owner, String repo, String permission) {
+        String full = owner + "/" + repo;
+        String cacheKey = full + " " + permission;
+        Token cached = tokens.get(cacheKey);
         if (cached != null && clock.instant().isBefore(cached.expiresAt().minus(Duration.ofMinutes(5))))
             return cached.value();
         String jwt = jwt();
@@ -102,13 +113,13 @@ public class GitHubChecks {
             throw new GitHubUnavailable("The GitHub App is not installed on " + full);
         require(installation, 200);
         long id = parse(installation).path("id").asLong(0);
-        var body = json.writeValueAsString(Map.of("repositories", List.of(repo), "permissions", Map.of("checks", "write")));
+        var body = json.writeValueAsString(Map.of("repositories", List.of(repo), "permissions", Map.of(permission, "write")));
         var created = send(request("/app/installations/" + id + "/access_tokens", jwt)
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
         require(created, 201);
         JsonNode node = parse(created);
         var token = new Token(node.path("token").asString(""), Instant.parse(node.path("expires_at").asString("")));
-        tokens.put(full, token);
+        tokens.put(cacheKey, token);
         return token.value();
     }
 

@@ -57,7 +57,8 @@ public class GitHubPullRequestReader {
         this.token = token.strip();
     }
 
-    public record OpenPullRequest(int number, String headSha, String baseBranch, String updatedAt) {}
+    public record OpenPullRequest(int number, String headSha, String baseBranch, String updatedAt, String author,
+                                  boolean draft, boolean reviewRequested) {}
 
     /** patch is null for binary and very large files. */
     public record FilePatch(String path, String patch) {}
@@ -77,7 +78,9 @@ public class GitHubPullRequestReader {
         requireRepository(owner, name);
         return list("/repos/" + owner + "/" + name + "/pulls", null, "state=open&").stream()
                 .map(p -> new OpenPullRequest(p.path("number").asInt(), text(p.path("head").path("sha")),
-                        text(p.path("base").path("ref")), p.path("updated_at").asString("")))
+                        text(p.path("base").path("ref")), p.path("updated_at").asString(""),
+                        p.path("user").path("login").asString(""), p.path("draft").asBoolean(false),
+                        !p.path("requested_reviewers").isEmpty() || !p.path("requested_teams").isEmpty()))
                 .toList();
     }
 
@@ -120,14 +123,7 @@ public class GitHubPullRequestReader {
         if (commits.size() < pr.path("commits").asInt(0) || files.size() < pr.path("changed_files").asInt(0))
             throw new GitHubUnavailable("The pull request is too large to read completely");
 
-        var reviews = new ArrayList<Review>();
-        for (JsonNode r : list(repo + "/pulls/" + number + "/reviews", null)) {
-            Instant at = instant(r.path("submitted_at"));
-            if (at == null) continue;   // a draft review that was never submitted
-            reviews.add(new Review(r.path("user").path("login").asString("ghost"),
-                    "Bot".equals(r.path("user").path("type").asString("")),
-                    text(r.path("state")), r.path("commit_id").asString(null), at));
-        }
+        var reviews = reviews(owner, name, number);
         var checks = new ArrayList<CheckRun>();
         for (JsonNode c : list(repo + "/commits/" + headSha + "/check-runs", "check_runs"))
             checks.add(new CheckRun(text(c.path("name")), c.path("app").path("slug").asString(""),
@@ -146,6 +142,19 @@ public class GitHubPullRequestReader {
                 text(pr.path("head").path("ref")), firstCommit, pr.path("title").asString(""), pr.path("body").asString(""),
                 text(pr.path("user").path("login")), commits, files, reviews, threads, checks, null, protection, strategy,
                 pr.path("draft").asBoolean(false) ? null : instant(pr.path("created_at")));
+    }
+
+    public List<Review> reviews(String owner, String name, int number) {
+        requireRepository(owner, name);
+        var reviews = new ArrayList<Review>();
+        for (JsonNode r : list("/repos/" + owner + "/" + name + "/pulls/" + number + "/reviews", null)) {
+            Instant at = instant(r.path("submitted_at"));
+            if (at == null) continue;   // a draft review that was never submitted
+            reviews.add(new Review(r.path("user").path("login").asString("ghost"),
+                    "Bot".equals(r.path("user").path("type").asString("")),
+                    text(r.path("state")), r.path("commit_id").asString(null), at));
+        }
+        return reviews;
     }
 
     private List<ReviewThread> threads(String owner, String name, int number) {
@@ -188,6 +197,10 @@ public class GitHubPullRequestReader {
         boolean pullRequest = false;
         boolean statusCheck = false;
         for (JsonNode rule : parse(rules)) {
+            // A ruleset can restrict this branch to squash even where the repository allows other methods.
+            JsonNode methods = rule.path("parameters").path("allowed_merge_methods");
+            if ("pull_request".equals(rule.path("type").asString("")) && methods.size() == 1
+                    && "squash".equals(methods.path(0).asString(""))) squashOnly = true;
             pullRequest |= "pull_request".equals(rule.path("type").asString(""));
             statusCheck |= "required_status_checks".equals(rule.path("type").asString(""));
         }

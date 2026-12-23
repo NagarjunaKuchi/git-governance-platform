@@ -44,6 +44,38 @@ class GitHubChecksTest {
     }
 
     @Test
+    void asksForAReviewerWithATokenLimitedToPullRequests(@TempDir Path dir) throws Exception {
+        var generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        // Generated for this run only; nothing secret is stored in the repository.
+        String key = Base64.getEncoder().encodeToString(generator.generateKeyPair().getPrivate().getEncoded());
+        String pem = "-----BEGIN PRIVATE KEY-----\n" + key + "\n-----END PRIVATE KEY-----";
+        var calls = new java.util.ArrayList<String>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            calls.add(path + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] body = (path.endsWith("/installation") ? "{\"id\":7}"
+                    : path.endsWith("/access_tokens") ? "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}" : "{}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(exchange.getRequestMethod().equals("POST") ? 201 : 200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var checks = new GitHubChecks(JsonMapper.builder().build(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "42", pem, Clock.systemUTC());
+            checks.requestReviewer("acme", "web", 5, "lead");
+            assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens")
+                    && c.contains("\"pull_requests\":\"write\"") && !c.contains("checks"));
+            assertThat(calls.getLast()).isEqualTo("/repos/acme/web/pulls/5/requested_reviewers {\"reviewers\":[\"lead\"]}");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void refusesHalfAConfigurationAndAnUnreadableKey() {
         var json = JsonMapper.builder().build();
         assertThat(new GitHubChecks(json, "https://api.github.com", "", "", Clock.systemUTC()).enabled()).isFalse();

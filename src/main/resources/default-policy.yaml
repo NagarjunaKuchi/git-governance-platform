@@ -30,8 +30,10 @@ sizeExclusions:
   - '**/pnpm-lock.yaml'
   - '**/generated/**'
   - '**/db/migration/**'
-requiredSections: [What, Why, Implementation, How to test, Acceptance criteria]
+requiredSections: [What, Why, Implementation, How to test, Acceptance criteria, Evidence]
 minApprovals: 1
+# One of these is asked to review once the pre-review check passes. Each needs access to the repository.
+reviewers: []
 mandatoryChecks: [build, unit-tests, integration-tests, lint, static-analysis, dependency-scan, secret-scan]
 secretScanCheck: secret-scan
 ciAppSlug: github-actions

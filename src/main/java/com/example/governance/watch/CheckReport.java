@@ -59,6 +59,21 @@ final class CheckReport {
         return out.toString();
     }
 
+    /** The report of the review check: only the review rules, and what they are waiting for. */
+    static String review(int prNumber, Recorded recorded, boolean preReviewPassed) {
+        var out = new StringBuilder("Pull request #").append(prNumber).append(" (evaluation ")
+                .append(recorded.evaluationId()).append(")\n\n");
+        if (!preReviewPassed)
+            out.append("The pre-review check has to pass first. See that check for what is missing.\n\n");
+        for (Finding f : recorded.evaluation().findings()) {
+            if (f.criterion() != Criterion.REVIEW) continue;
+            out.append("- `").append(f.ruleId()).append("` ").append(f.status()).append(": ")
+                    .append(escape(f.explanation()))
+                    .append(f.evidence() == null ? "" : " (" + escape(f.evidence()) + ")").append('\n');
+        }
+        return out.toString();
+    }
+
     static String ai(AiReviewService.Result result) {
         if (result.state() == AiReviewService.State.OFF) return "";
         var out = new StringBuilder("\n### AI review (advisory, does not affect the result)\n\n");

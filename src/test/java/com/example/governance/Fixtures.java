@@ -19,6 +19,8 @@ final class Fixtures {
             Run mvn verify.
             ## Acceptance criteria
             - [x] A user can sign in
+            ## Evidence
+            Test output attached.
             ## AI assistance
             - [x] No AI used
             - [ ] AI assisted
@@ -39,10 +41,11 @@ final class Fixtures {
                 .map(n -> new CheckRun(n, "github-actions", "completed", "success")).toList();
         Ticket ticket = new Ticket("PROJ-123", TicketLookup.FOUND, "In Progress");
         Protection protection = new Protection(true, true, true, true);
+        boolean strategyDocumentPresent = true;
 
         PrSnapshot build() {
             return new PrSnapshot(repository, 7, SHA, "main", branch, NOW.minusSeconds(3600), title, body, "dev",
-                    commits, files, reviews, threads, checks, ticket, protection, true, NOW.minusSeconds(600));
+                    commits, files, reviews, threads, checks, ticket, protection, strategyDocumentPresent, NOW.minusSeconds(600));
         }
     }
 }

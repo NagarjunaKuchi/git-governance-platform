@@ -405,6 +405,7 @@ class ApplicationIT {
             // The other watcher test changes the stand-in GitHub, so start from a complete pull request.
             fakePullRequest();
             openPullRequest("c1");
+            String reviews = fakeGitHub.put("/repos/acme/web/pulls/5/reviews", "[]");
             var checks = new com.example.governance.github.GitHubChecks(json,
                     "http://127.0.0.1:" + app.getAddress().getPort(), "123", pem, clock);
             var appWatcher = new com.example.governance.watch.PullRequestWatcher(
@@ -416,11 +417,18 @@ class ApplicationIT {
             appWatcher.poll();
 
             assertThat(statuses).isEmpty();
+            // Nobody has reviewed yet, so only the first gate is reported.
             var runs = calls.stream().filter(c -> c.contains("/check-runs ")).toList();
-            assertThat(runs).hasSize(2);
+            assertThat(runs).hasSize(1);
             assertThat(runs.getFirst()).startsWith("/repos/acme/web/check-runs ").contains("\"name\":\"governance-pre-review\"")
                     .contains(SHA).contains("\"conclusion\":\"").contains("### Score");
             assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens") && c.contains("checks"));
+
+            fakeGitHub.put("/repos/acme/web/pulls/5/reviews", reviews);
+            openPullRequest("c2");
+            appWatcher.poll();
+            assertThat(calls).anyMatch(c -> c.contains("/check-runs ") && c.contains("\"name\":\"governance-review\"")
+                    && c.contains("\"conclusion\":\"success\""));
         } finally {
             app.stop(0);
         }

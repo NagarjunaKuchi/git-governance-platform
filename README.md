@@ -55,6 +55,9 @@ so GitHub does not need to reach your server.
 | `governance-pre-review` | the automatic rules pass: branching, traceability, description and evidence, size, commit hygiene, CI, AI disclosure |
 | `governance-review` | pre-review passes, someone other than the author approved the latest commit, and blocking conversations are resolved |
 
+With a GitHub App, `governance-review` is reported only after pre-review has passed and someone else has reviewed the
+latest commit. Until then GitHub shows a required check as expected, which still blocks the merge.
+
 A review that takes more than one working day (24 weekday hours, UTC, holidays not known) is reported but does not block.
 
 In `.env` (or the environment):

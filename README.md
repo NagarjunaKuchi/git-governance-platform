@@ -101,6 +101,13 @@ request's **Checks** tab (not the Actions tab).
 7. In the ruleset, require `governance-pre-review` and `governance-review` with your App as their source. Then only
    your App can satisfy them.
 
+### Pull request comment
+
+With the GitHub App, the result is also written as one comment on the pull request: what failed and how to fix it,
+the Gate 2 state, the AI review, and (collapsed) the score and passed checks. The comment is updated in place. It
+needs **Pull requests: Read and write**; without it the check runs are still published and the platform log says why
+the comment failed.
+
 ### Reviewer request
 
 List GitHub user names under `reviewers` in the policy. When pre-review passes and the review is still waiting, the

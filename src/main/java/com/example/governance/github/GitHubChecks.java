@@ -100,6 +100,34 @@ public class GitHubChecks {
         require(response, 201);
     }
 
+    /**
+     * Writes the comment that starts with marker, or rewrites it if this App, or another bot, has already written it.
+     * A comment by a person is never touched, even if it carries the marker.
+     */
+    public void upsertComment(String owner, String repo, int number, String marker, String text) {
+        String full = owner + "/" + repo;
+        String token = token(owner, repo, "pull_requests");
+        String body = marker + "\n" + (text.length() <= MAX_SUMMARY - 200 ? text : text.substring(0, MAX_SUMMARY - 203) + "...");
+        for (int page = 1; page <= 10; page++) {
+            var response = send(request("/repos/" + full + "/issues/" + number + "/comments?per_page=100&page=" + page, token));
+            require(response, 200);
+            JsonNode found = parse(response);
+            for (JsonNode c : found) {
+                if (!c.path("user").path("type").asString("").equals("Bot")
+                        || !c.path("body").asString("").startsWith(marker)) continue;
+                if (c.path("body").asString("").equals(body)) return;
+                var updated = send(request("/repos/" + full + "/issues/comments/" + c.path("id").asLong(0), token)
+                        .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("body", body)))));
+                require(updated, 200);
+                return;
+            }
+            if (found.size() < 100) break;
+        }
+        var created = send(request("/repos/" + full + "/issues/" + number + "/comments", token)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("body", body)))));
+        require(created, 201);
+    }
+
     /** An installation token limited to this repository and one permission. GitHub expires it after an hour. */
     private String token(String owner, String repo, String permission) {
         String full = owner + "/" + repo;

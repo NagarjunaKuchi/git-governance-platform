@@ -27,8 +27,9 @@ requiredSections: [What, Why, Implementation, How to test, Acceptance criteria, 
 minApprovals: 1
 # Replace with your reviewers. Each needs access to the repository; the PR author is never picked.
 reviewers: [Nagarjunakuchi88]
-# Add the Maven build here using its exact name from the PR's Checks tab, for example "caller / job".
-mandatoryChecks: [secret-scan]
+# Job names from .github/workflows/ci-gates.yml and secret-scan.yml in that repository.
+# No integration-tests (the project has none) and no static-analysis (Sonar is not set up).
+mandatoryChecks: [build, unit-tests, lint, dependency-scan, secret-scan]
 secretScanCheck: secret-scan
 ciAppSlug: github-actions
 nonOverridableRules: [ci.secret-scan, review.approval]

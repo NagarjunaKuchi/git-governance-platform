@@ -15,6 +15,10 @@
    titled like the commit message, with the filled-in description.
 8. Ask a second person to approve.
 
+The policy also requires `build`, `unit-tests`, `lint` and `dependency-scan`. Those jobs are in that
+repository's `.github/workflows/ci-gates.yml`. Merge that workflow there **before** uploading this policy,
+otherwise open pull requests wait for checks that never start.
+
 ## On your machine
 
 Run the platform as in the main README, with these extra settings:
@@ -37,7 +41,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
 
 | Situation | Decision |
 |---|---|
-| `secret-scan` still running, or no approval | `PENDING` |
+| A required check still running, or no approval | `PENDING` |
 | Everything in place | `PASS` |
 | PR title without `GH-1`, or a closed issue | `FAIL` |
 

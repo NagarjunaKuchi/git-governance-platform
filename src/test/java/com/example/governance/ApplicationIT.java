@@ -393,7 +393,8 @@ class ApplicationIT {
             String path = exchange.getRequestURI().getPath();
             calls.add(path + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             boolean created = exchange.getRequestMethod().equals("POST");
-            String body = path.endsWith("/installation") ? "{\"id\":7}"
+            String body = path.endsWith("/comments") && !created ? "[]"
+                    : path.endsWith("/installation") ? "{\"id\":7}"
                     : path.endsWith("/access_tokens") ? "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}" : "{}";
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(created ? 201 : 200, bytes.length);
@@ -421,7 +422,10 @@ class ApplicationIT {
             var runs = calls.stream().filter(c -> c.contains("/check-runs ")).toList();
             assertThat(runs).hasSize(1);
             assertThat(runs.getFirst()).startsWith("/repos/acme/web/check-runs ").contains("\"name\":\"governance-pre-review\"")
-                    .contains(SHA).contains("\"conclusion\":\"").contains("### Score");
+                    .contains(SHA).contains("\"conclusion\":\"").contains("Score by criterion");
+            // One comment, however often the watcher runs.
+            assertThat(calls.stream().filter(c -> c.startsWith("/repos/acme/web/issues/5/comments {")).toList())
+                    .hasSize(1).first().asString().contains("governance-platform-report", "Gate 1", "Gate 2");
             assertThat(calls).anyMatch(c -> c.startsWith("/app/installations/7/access_tokens") && c.contains("checks"));
 
             fakeGitHub.put("/repos/acme/web/pulls/5/reviews", reviews);

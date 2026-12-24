@@ -61,6 +61,7 @@ public class PullRequestWatcher {
     private final AiReviewService aiReviews;
     private final Map<String, Seen> seen = new HashMap<>();
     private final Map<String, Outcome> published = new HashMap<>();
+    private final Map<String, String> comments = new HashMap<>();
     private final ReviewerRequester reviewers;
 
     public PullRequestWatcher(WatchProperties properties, GitHubPullRequestReader github, GitHubChecks checks,
@@ -102,8 +103,12 @@ public class PullRequestWatcher {
             Gates gates = gates(repository, parts, pr);
             if (gates.preReview().state() == State.success && gates.review().state() == State.pending)
                 reviewers.request(repository, pr);
+            Outcome preReview = withAiReview(parts, pr, gates.preReview());
+            // An override or a failed read gives both gates the same report, which is then shown once.
+            comment(repository, parts, pr.number(), gates.preReview().equals(gates.review())
+                    ? preReview.report() : preReview.report() + "\n---\n\n" + gates.review().report());
             bySha.computeIfAbsent(pr.headSha(), sha -> new ArrayList<>())
-                    .add(new Gates(withAiReview(parts, pr, gates.preReview()), gates.review(), gates.reviewStarted()));
+                    .add(new Gates(preReview, gates.review(), gates.reviewStarted()));
         }
 
         bySha.forEach((sha, gates) -> {
@@ -118,6 +123,7 @@ public class PullRequestWatcher {
 
         var numbers = open.stream().map(p -> repository + "#" + p.number()).toList();
         seen.keySet().removeIf(k -> k.startsWith(repository + "#") && !numbers.contains(k));
+        comments.keySet().removeIf(k -> k.startsWith(repository + "#") && !numbers.contains(k));
         published.keySet().removeIf(k -> k.startsWith(repository + "@")
                 && !bySha.containsKey(k.substring(k.indexOf('@') + 1, k.indexOf(' '))));
     }
@@ -144,6 +150,18 @@ public class PullRequestWatcher {
         }
     }
 
+    /** One comment per pull request, rewritten when the result changes. It never holds back the result. */
+    private void comment(String repository, String[] parts, int number, String report) {
+        String key = repository + "#" + number;
+        if (!checks.enabled() || report.equals(comments.get(key))) return;
+        try {
+            checks.upsertComment(parts[0], parts[1], number, CheckReport.COMMENT_MARKER, report);
+            comments.put(key, report);
+        } catch (RuntimeException e) {
+            log.warn("Could not comment on {}: {}", key, e.getMessage());
+        }
+    }
+
     /** Only a check run has room for the review. A problem here never holds back the result. */
     private Outcome withAiReview(String[] parts, OpenPullRequest pr, Outcome outcome) {
         if (!checks.enabled()) return outcome;
@@ -164,7 +182,7 @@ public class PullRequestWatcher {
         if (last != null && last.evaluationId() != null && last.fingerprint().equals(fingerprint)) {
             // An override is recorded here, not on GitHub, so it is looked up on every poll.
             var override = store.overrideFor(last.evaluationId()).orElse(null);
-            if (override != null) return overridden(pr.number(),
+            if (override != null) return overridden(repository, pr.number(),
                     new GovernanceService.Recorded(last.evaluationId(), last.result(), last.policySource()), override);
             boolean settled = last.gates().preReview().state() != State.pending
                     && last.gates().review().state() != State.pending;
@@ -177,13 +195,14 @@ public class PullRequestWatcher {
             Gates evaluated = describe(pr.number(), recorded, snapshot);
             seen.put(key, new Seen(fingerprint, now, recorded.evaluationId(), evaluated,
                     recorded.evaluation(), recorded.policySource()));
-            return override != null ? overridden(pr.number(), recorded, override) : evaluated;
+            return override != null ? overridden(repository, pr.number(), recorded, override) : evaluated;
         } catch (RuntimeException e) {
             log.warn("Could not evaluate {}: {}", key, e.getMessage());
             // Never leave an earlier success standing for a pull request that could not be checked.
             String message = "Could not evaluate; see the platform log";
             var outcome = new Outcome(State.pending, message, "Could not evaluate",
-                    "The platform could not evaluate #" + pr.number() + ". See the platform log. It will try again.");
+                    "## \u23F3 Could not evaluate\n\nThe platform could not evaluate #" + pr.number()
+                            + ". See the platform log. It will try again.\n");
             // Published for both, so that an earlier success cannot stand.
             var gates = new Gates(outcome, outcome, true);
             seen.put(key, new Seen(fingerprint, now, null, gates, null, null));
@@ -191,9 +210,10 @@ public class PullRequestWatcher {
         }
     }
 
-    private static Gates overridden(int number, GovernanceService.Recorded recorded, OverrideRecord override) {
+    private static Gates overridden(String repository, int number, GovernanceService.Recorded recorded,
+                                    OverrideRecord override) {
         String text = shorten("Overridden by " + override.approver());
-        var outcome = new Outcome(State.success, text, text, CheckReport.of(number, recorded, override));
+        var outcome = new Outcome(State.success, text, text, CheckReport.of(repository, number, recorded.evaluation(), true, recorded, override));
         return new Gates(outcome, outcome, true);
     }
 
@@ -211,7 +231,7 @@ public class PullRequestWatcher {
                 : first.decision() == Decision.PENDING ? State.pending : State.failure;
         String preTitle = first.decision() + " " + Math.round(first.score()) + "/100";
         var preReview = outcome(preState, preTitle, blocking(automatic), recorded, preTitle,
-                CheckReport.of(number, recorded, null));
+                CheckReport.of(snapshot.repository(), number, first, preState == State.success, recorded, null));
 
         var review = result.findings().stream().filter(f -> f.criterion() == Criterion.REVIEW).toList();
         State reviewState = review.stream().anyMatch(f -> f.gate() && f.status() == Status.FAIL) ? State.failure
@@ -231,7 +251,7 @@ public class PullRequestWatcher {
         boolean started = !checks.enabled() || (preState == State.success && reviewed)
                 || snapshot.checks().stream().anyMatch(c -> c.name().equals(reviewCheck));
         return new Gates(preReview, outcome(reviewState, reviewTitle, blocking(review), recorded, reviewTitle,
-                CheckReport.review(number, recorded, preState == State.success)), started);
+                CheckReport.review(recorded, preState == State.success)), started);
     }
 
     private static List<String> blocking(List<Finding> findings) {

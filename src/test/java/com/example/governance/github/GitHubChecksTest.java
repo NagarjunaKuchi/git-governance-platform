@@ -84,4 +84,42 @@ class GitHubChecksTest {
         assertThatThrownBy(() -> new GitHubChecks(json, "https://api.github.com", "42", "nonsense", Clock.systemUTC()))
                 .hasMessageContaining("not a readable RSA private key");
     }
+
+    @Test
+    void updatesItsOwnCommentAndNeverThatOfAPerson() throws Exception {
+        var generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        String pem = "-----BEGIN PRIVATE KEY-----\n" + java.util.Base64.getEncoder()
+                .encodeToString(generator.generateKeyPair().getPrivate().getEncoded()) + "\n-----END PRIVATE KEY-----";
+        var writes = new java.util.ArrayList<String>();
+        var existing = new java.util.concurrent.atomic.AtomicReference<>(
+                "[{\"id\":1,\"user\":{\"type\":\"User\"},\"body\":\"<!-- m --> copied by a person\"}]");
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String method = exchange.getRequestMethod();
+            exchange.getRequestBody().readAllBytes();
+            if (path.contains("/comments") && !method.equals("GET")) writes.add(method + " " + path);
+            String body = path.endsWith("/installation") ? "{\"id\":7}"
+                    : path.endsWith("/access_tokens") ? "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}"
+                    : method.equals("GET") ? existing.get() : "{}";
+            byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(method.equals("POST") ? 201 : 200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var checks = new GitHubChecks(JsonMapper.builder().build(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "42", pem, Clock.systemUTC());
+            checks.upsertComment("acme", "web", 5, "<!-- m -->", "first");
+            existing.set("[{\"id\":2,\"user\":{\"type\":\"Bot\"},\"body\":\"<!-- m -->\\nfirst\"}]");
+            checks.upsertComment("acme", "web", 5, "<!-- m -->", "first");
+            checks.upsertComment("acme", "web", 5, "<!-- m -->", "second");
+            assertThat(writes).containsExactly("POST /repos/acme/web/issues/5/comments",
+                    "PATCH /repos/acme/web/issues/comments/2");
+        } finally {
+            server.stop(0);
+        }
+    }
 }
